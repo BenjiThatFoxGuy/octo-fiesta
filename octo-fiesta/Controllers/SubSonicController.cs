@@ -1125,7 +1125,7 @@ public partial class SubsonicController : ControllerBase
     #region Helper Methods
 
     // A provider cover never changes under its id, so clients may keep it
-    private FileContentResult CoverResult(ExternalCoverArtService.CoverImage cover)
+    private FileContentResult CoverResult(UpstreamCoverArtService.CoverImage cover)
     {
         Response.Headers.CacheControl = "public, max-age=86400";
         return File(cover.Data, cover.ContentType);

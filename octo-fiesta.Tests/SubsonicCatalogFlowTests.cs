@@ -39,7 +39,15 @@ public sealed class SubsonicCatalogFlowTests
         services.AddSingleton<FlacoraClient>();
         FlacoraCatalogRegistration.AddCatalog(services, config);
         using var provider = services.BuildServiceProvider();
+
+        // Single injection gets the catalog wrapper
         Assert.IsType<FlacoraCatalogMetadataService>(provider.GetRequiredService<IMusicMetadataService>());
+
+        // But primary is still in the enumerable for playlist sync discovery
+        var allServices = provider.GetServices<IMusicMetadataService>().ToList();
+        Assert.Contains(allServices, s => s == primary);
+        Assert.Contains(allServices, s => s is FlacoraCatalogMetadataService);
+        Assert.Equal(2, allServices.Count);
 
         var disabled = new ServiceCollection();
         disabled.AddSingleton(primary);

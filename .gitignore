@@ -83,3 +83,5 @@ __MACOSX/
 .AppleDouble
 .LSOverride
 Icon[]
+compose.yml
+*.bak

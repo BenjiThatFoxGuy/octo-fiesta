@@ -167,9 +167,9 @@ public class SubsonicControllerScrobbleTests
         // Act
         var result = await controller.Scrobble();
 
-        // Assert
-        var contentResult = Assert.IsType<ContentResult>(result);
-        Assert.Contains("status=\"ok\"", contentResult.Content ?? "");
-        Assert.Null(capturedRequest);
+        // Assert - returns FileContentResult when relaying to proxy (subsonic server response)
+        var fileResult = Assert.IsType<FileContentResult>(result);
+        Assert.Contains("status=\"ok\"", System.Text.Encoding.UTF8.GetString(fileResult.FileContents));
+        Assert.NotNull(capturedRequest); // relay happened
     }
 }

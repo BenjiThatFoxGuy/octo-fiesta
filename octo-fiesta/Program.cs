@@ -13,7 +13,6 @@ using octo_fiesta.Services.Subsonic;
 using octo_fiesta.Services.Common;
 using UpstreamCoverArtService = octo_fiesta.Services.Common.ExternalCoverArtService;
 using octo_fiesta.Middleware;
-using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -232,7 +231,7 @@ app.Use(async (context, next) =>
     if (!context.Request.Path.StartsWithSegments("/rest", StringComparison.OrdinalIgnoreCase))
     {
         var proxyWebPanel = context.RequestServices
-            .GetRequiredService<IOptions<SubsonicSettings>>().Value.ProxyWebPanel;
+            .GetRequiredService<Microsoft.Extensions.Options.IOptions<SubsonicSettings>>().Value.ProxyWebPanel;
         if (proxyWebPanel)
         {
             await context.RequestServices.GetRequiredService<NavidromeGatewayProxy>().ForwardAsync(context);

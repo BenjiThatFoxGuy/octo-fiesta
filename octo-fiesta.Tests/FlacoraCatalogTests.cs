@@ -7,6 +7,7 @@ using Microsoft.Extensions.Options;
 using Moq;
 using octo_fiesta.Models.Domain;
 using octo_fiesta.Models.Search;
+using octo_fiesta.Models.Settings;
 using octo_fiesta.Services;
 using octo_fiesta.Services.Subsonic;
 

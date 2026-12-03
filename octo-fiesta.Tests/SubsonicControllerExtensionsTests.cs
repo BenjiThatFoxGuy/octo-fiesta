@@ -42,6 +42,7 @@ public class SubsonicControllerExtensionsTests
             new Mock<IHostApplicationLifetime>().Object, new Mock<ILogger<SubsonicController>>().Object);
         var context = new DefaultHttpContext();
         context.Request.Path = "/rest/getPlaylists";
+        context.Request.Method = "GET";
         context.Request.Host = new HostString("music.example.test");
         context.Response.Body = new MemoryStream();
         context.RequestServices = new Microsoft.Extensions.DependencyInjection.ServiceCollection()

@@ -122,7 +122,7 @@ public sealed class FlacoraCatalogMetadataService(
             || uri.Query.Length != 0 || uri.Fragment.Length != 0 || !uri.AbsolutePath.StartsWith(AlbumPrefix, StringComparison.Ordinal)
             || !string.Equals(uri.AbsoluteUri, url, StringComparison.Ordinal)) return false;
         var parts = uri.AbsolutePath[AlbumPrefix.Length..].Split('/');
-        return parts.Length == (track ? 2 : 1) && parts.All(p => p.Length > 0 && !p.Contains('%') && p is not ("." or ".."));
+        return parts.Length == (track ? 2 : 1) && parts.All(p => p.Length > 0 && p is not ("." or ".."));
     }
 
     private static int? ParseDuration(string detail) => TimeSpan.TryParseExact(detail,

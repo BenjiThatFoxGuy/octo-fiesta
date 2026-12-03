@@ -221,6 +221,10 @@ public partial class SubsonicController : ControllerBase
             return await _proxyService.RelayStreamAsync(parameters, HttpContext.RequestAborted);
         }
 
+        // Try Flacora first - it may already have the file or can download it
+        var flacoraResult = await TryStreamViaFlacoraAsync(provider!, externalId!, _hostApplicationLifetime.ApplicationStopping);
+        if (flacoraResult != null) return flacoraResult;
+
         // Otherwise download from the provider and stream (quality upgrade logic applies)
         try
         {

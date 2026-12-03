@@ -36,6 +36,8 @@ builder.Services.AddHttpClient(NavidromeGatewayProxy.ClientName)
         AutomaticDecompression = System.Net.DecompressionMethods.None
     });
 builder.Services.AddSingleton<NavidromeGatewayProxy>();
+builder.Services.AddHttpClient(FlacoraClient.ClientName);
+builder.Services.AddSingleton<FlacoraClient>();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddHttpContextAccessor();
@@ -61,6 +63,8 @@ builder.Services.Configure<LyricsSettings>(
     builder.Configuration.GetSection("Lyrics"));
 builder.Services.Configure<AppleMusicSettings>(
     builder.Configuration.GetSection("AppleMusic"));
+builder.Services.Configure<FlacoraSettings>(
+    builder.Configuration.GetSection("Flacora"));
 
 DownloadPathResolver.EnsureRootsExist(builder.Configuration);
 

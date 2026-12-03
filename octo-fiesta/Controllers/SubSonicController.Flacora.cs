@@ -106,6 +106,7 @@ public partial class SubsonicController
             "spotify" => $"https://open.spotify.com/track/{externalId}",
             "qobuz" => $"https://play.qobuz.com/track/{externalId}",
             "tidal" => $"https://tidal.com/browse/track/{externalId}",
+            "khinsider" => FlacoraCatalogMetadataService.DecodeTrackUrl(externalId),
             "soundcloud" => externalId.StartsWith("http") ? externalId : null,
             _ => null
         };

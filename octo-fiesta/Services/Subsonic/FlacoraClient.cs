@@ -52,6 +52,43 @@ public sealed class FlacoraClient
         }
     }
 
+    public async Task<FlacoraCatalogResult?> SearchCatalogAsync(
+        string query, string provider, CancellationToken ct = default)
+    {
+        using var content = new StringContent(JsonSerializer.Serialize(new { query, provider }),
+            System.Text.Encoding.UTF8, "application/json");
+        try
+        {
+            using var response = await _client.PostAsync($"{_baseUrl}/api/integration/catalog/search", content, ct);
+            if (!response.IsSuccessStatusCode) return null;
+            return await JsonSerializer.DeserializeAsync<FlacoraCatalogResult>(
+                await response.Content.ReadAsStreamAsync(ct), _jsonOptions, ct);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            _logger.LogDebug(ex, "Flacora catalog search unavailable for {Provider}", provider);
+            return null;
+        }
+    }
+
+    public async Task<FlacoraCatalogResult?> LookupCatalogAsync(
+        string url, string provider, CancellationToken ct = default)
+    {
+        try
+        {
+            using var response = await _client.GetAsync(
+                $"{_baseUrl}/api/integration/catalog/lookup?url={Uri.EscapeDataString(url)}&provider={Uri.EscapeDataString(provider)}", ct);
+            if (!response.IsSuccessStatusCode) return null;
+            return await JsonSerializer.DeserializeAsync<FlacoraCatalogResult>(
+                await response.Content.ReadAsStreamAsync(ct), _jsonOptions, ct);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            _logger.LogDebug(ex, "Flacora catalog lookup unavailable for {Provider}", provider);
+            return null;
+        }
+    }
+
     /// <summary>Poll a running Flacora job by its numeric id.</summary>
     public async Task<FlacoraJob?> GetJobAsync(ulong jobId, CancellationToken ct = default)
     {

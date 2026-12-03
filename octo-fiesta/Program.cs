@@ -186,6 +186,8 @@ if (!composedProviders && musicService != MusicService.AppleMusic && AppleMusicR
     AppleMusicRegistration.AddAppleMusicAlongside(builder.Services, enableExternalPlaylists);
 }
 
+FlacoraCatalogRegistration.AddCatalog(builder.Services, builder.Configuration);
+
 // Read by the Deezer services and validator, whichever role Deezer has
 builder.Services.AddSingleton<DeezerAccount>();
 

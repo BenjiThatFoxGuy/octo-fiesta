@@ -28,7 +28,7 @@ public partial class SubsonicModelMapper
     /// </summary>
     public (List<object> Songs, List<object> Albums, List<object> Artists) ParseSearchResponse(
         byte[] responseBody,
-        string? contentType)
+        string? contentType, string resultElement = "searchResult3")
     {
         var songs = new List<object>();
         var albums = new List<object>();
@@ -42,7 +42,7 @@ public partial class SubsonicModelMapper
             {
                 var jsonDoc = JsonDocument.Parse(content);
                 if (jsonDoc.RootElement.TryGetProperty("subsonic-response", out var response) &&
-                    response.TryGetProperty("searchResult3", out var searchResult))
+                    response.TryGetProperty(resultElement, out var searchResult))
                 {
                     if (searchResult.TryGetProperty("song", out var songElements))
                     {
@@ -71,7 +71,7 @@ public partial class SubsonicModelMapper
             {
                 var xmlDoc = XDocument.Parse(content);
                 var ns = xmlDoc.Root?.GetDefaultNamespace() ?? XNamespace.None;
-                var searchResult = xmlDoc.Descendants(ns + "searchResult3").FirstOrDefault();
+                var searchResult = xmlDoc.Descendants(ns + resultElement).FirstOrDefault();
                 
                 if (searchResult != null)
                 {

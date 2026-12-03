@@ -100,7 +100,14 @@ public partial class SubsonicController : ControllerBase
     [HttpGet, HttpPost]
     [Route("rest/search3")]
     [Route("rest/search3.view")]
-    public async Task<IActionResult> Search3()
+    public Task<IActionResult> Search3() => SearchAsync("search3", "searchResult3");
+
+    [HttpGet, HttpPost]
+    [Route("rest/search2")]
+    [Route("rest/search2.view")]
+    public Task<IActionResult> Search2() => SearchAsync("search2", "searchResult2");
+
+    private async Task<IActionResult> SearchAsync(string endpoint, string resultElement)
     {
         var parameters = await ExtractAllParameters();
         var query = parameters.GetValueOrDefault("query", "");
@@ -112,13 +119,13 @@ public partial class SubsonicController : ControllerBase
         {
             try
             {
-                var result = await _proxyService.RelayAsync("rest/search3", parameters);
+                var result = await _proxyService.RelayAsync($"rest/{endpoint}", parameters);
                 var contentType = result.ContentType ?? $"application/{format}";
                 return File(result.Body, contentType);
             }
             catch
             {
-                return _responseBuilder.CreateResponse(format, "searchResult3", new { });
+                return _responseBuilder.CreateEmptyElementResponse(format, resultElement);
             }
         }
 
@@ -139,14 +146,14 @@ public partial class SubsonicController : ControllerBase
 
             if (barcodeAlbum != null)
             {
-                var barcodeSubsonicResult = await _proxyService.RelaySafeAsync("rest/search3", parameters);
+                var barcodeSubsonicResult = await _proxyService.RelaySafeAsync($"rest/{endpoint}", parameters);
                 var barcodeResult = new SearchResult();
                 barcodeResult.Albums.Add(barcodeAlbum);
-                return MergeSearchResults(barcodeSubsonicResult, barcodeResult, new List<ExternalPlaylist>(), await GetSearchMappingsAsync(), format);
+                return MergeSearchResults(barcodeSubsonicResult, barcodeResult, new List<ExternalPlaylist>(), await GetSearchMappingsAsync(), format, resultElement);
             }
         }
 
-        var subsonicTask = _proxyService.RelaySafeAsync("rest/search3", parameters);
+        var subsonicTask = _proxyService.RelaySafeAsync($"rest/{endpoint}", parameters);
         var externalTask = _metadataService.SearchAllAsync(
             cleanQuery,
             int.TryParse(parameters.GetValueOrDefault("songCount", "20"), out var sc) ? sc : 20,
@@ -171,7 +178,7 @@ public partial class SubsonicController : ControllerBase
         // Fork: the mappings snapshot (in-memory after first load) lets the merge drop
         // external songs already downloaded. Kept on this one line so upstream edits
         // to the block above merge cleanly.
-        return MergeSearchResults(subsonicResult, externalResult, playlistResult, await GetSearchMappingsAsync(), format);
+        return MergeSearchResults(subsonicResult, externalResult, playlistResult, await GetSearchMappingsAsync(), format, resultElement);
     }
 
     /// <summary>
@@ -1316,10 +1323,10 @@ public partial class SubsonicController : ControllerBase
         SearchResult externalResult,
         List<ExternalPlaylist> playlistResult,
         IReadOnlyDictionary<string, LocalSongMapping> mappings,
-        string format)
+        string format, string resultElement = "searchResult3")
     {
         var (localSongs, localAlbums, localArtists) = subsonicResult.Success && subsonicResult.Body != null
-            ? _modelMapper.ParseSearchResponse(subsonicResult.Body, subsonicResult.ContentType)
+            ? _modelMapper.ParseSearchResponse(subsonicResult.Body, subsonicResult.ContentType, resultElement)
             : (new List<object>(), new List<object>(), new List<object>());
 
         var isJson = format == "json" || subsonicResult.ContentType?.Contains("json") == true;
@@ -1334,22 +1341,25 @@ public partial class SubsonicController : ControllerBase
 
         if (isJson)
         {
-            return _responseBuilder.CreateJsonResponse(new
+            if (resultElement == "searchResult2")
             {
-                status = "ok",
-                version = "1.16.1",
-                searchResult3 = new
+                foreach (var album in mergedAlbums.OfType<Dictionary<string, object>>())
                 {
-                    song = mergedSongs,
-                    album = mergedAlbums,
-                    artist = mergedArtists
+                    album["isDir"] = true;
+                    if (!album.ContainsKey("title")) album["title"] = album.GetValueOrDefault("name", "");
                 }
+            }
+            return _responseBuilder.CreateJsonResponse(new Dictionary<string, object>
+            {
+                ["status"] = "ok",
+                ["version"] = "1.16.1",
+                [resultElement] = new { song = mergedSongs, album = mergedAlbums, artist = mergedArtists }
             });
         }
         else
         {
             var ns = XNamespace.Get("http://subsonic.org/restapi");
-            var searchResult3 = new XElement(ns + "searchResult3");
+            var searchResult3 = new XElement(ns + resultElement);
             
             foreach (var artist in mergedArtists.Cast<XElement>())
             {
@@ -1357,6 +1367,11 @@ public partial class SubsonicController : ControllerBase
             }
             foreach (var album in mergedAlbums.Cast<XElement>())
             {
+                if (resultElement == "searchResult2")
+                {
+                    album.SetAttributeValue("isDir", "true");
+                    if (album.Attribute("title") == null) album.SetAttributeValue("title", album.Attribute("name")?.Value ?? "");
+                }
                 searchResult3.Add(album);
             }
             foreach (var song in mergedSongs.Cast<XElement>())

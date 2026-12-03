@@ -71,8 +71,8 @@ public sealed class FlacoraClient
 
     /// <summary>
     /// Ensure a download, then poll until the file is ready or the timeout elapses.
-    /// Returns the relative file path inside Flacora's output directory, or null on
-    /// failure/timeout.
+    /// Returns the completed job with its absolute container path, or null if the
+    /// download could not be started. A non-ready job may be returned on timeout.
     /// </summary>
     public async Task<FlacoraJob?> EnsureAndWaitAsync(string trackUrl, TimeSpan timeout, CancellationToken ct = default)
     {
@@ -111,7 +111,7 @@ public sealed class FlacoraJob
     [JsonPropertyName("error")]
     public string? Error { get; set; }
 
-    /// <summary>Relative path inside the Flacora output root; null until validated file exists.</summary>
+    /// <summary>Absolute container path to the completed file, or null until it is available.</summary>
     [JsonPropertyName("file")]
     public string? File { get; set; }
 

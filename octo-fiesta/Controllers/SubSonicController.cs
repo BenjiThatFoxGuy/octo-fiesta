@@ -207,9 +207,22 @@ public partial class SubsonicController : ControllerBase
         // The player asks for the cover as playback starts; have it ready by then
         _coverArt.Prefetch(provider!, externalId!);
 
-        // Serve an already-owned copy from the library instead of re-downloading. A copy
-        // below the target quality is still served right away, the upgrade runs in background.
-        var ownedSongId = await _localLibraryService.GetLocalIdForExternalSongAsync(provider!, externalId!);
+        // A completed download mapping is independent of Navidrome's scan. If
+        // there is no indexed id yet, don't delay playback with a library search.
+        var confirmed = await _localLibraryService.GetMappingForExternalSongAsync(provider!, externalId!);
+        if (confirmed != null && string.IsNullOrEmpty(confirmed.LocalSubsonicId)
+            && TryOpenConfirmedAudio(confirmed.LocalPath) is { } unindexedFile)
+        {
+            return unindexedFile;
+        }
+        if (confirmed == null && TryOpenPreviouslyConfirmedFlacoraAudio(provider!, externalId!) is { } flacoraFile)
+        {
+            return flacoraFile;
+        }
+
+        // Once indexed, preserve normal upstream playback when it's available.
+        var ownedSongId = confirmed?.LocalSubsonicId
+            ?? await _localLibraryService.GetLocalIdForExternalSongAsync(provider!, externalId!);
         if (!string.IsNullOrEmpty(ownedSongId))
         {
             if (_subsonicSettings.AutoUpgradeQuality)
@@ -218,7 +231,8 @@ public partial class SubsonicController : ControllerBase
             }
 
             parameters["id"] = ownedSongId;
-            return await _proxyService.RelayStreamAsync(parameters, HttpContext.RequestAborted);
+            return await _proxyService.RelayStreamAsync(parameters, HttpContext.RequestAborted,
+                confirmed == null ? null : () => TryOpenConfirmedAudio(confirmed.LocalPath));
         }
 
         // Try Flacora first - it may already have the file or can download it

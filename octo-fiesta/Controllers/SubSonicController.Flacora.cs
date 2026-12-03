@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using octo_fiesta.Services.Subsonic;
 
 namespace octo_fiesta.Controllers;
@@ -27,14 +29,73 @@ public partial class SubsonicController
         var job = await flacora.EnsureAndWaitAsync(trackUrl, TimeSpan.FromMinutes(5), ct);
         if (job == null || !job.IsReady || job.File == null) return null;
 
-        // Flacora returns absolute container paths. Both containers mount the
-        // shared volume at the same path, so the path works directly.
-        var fullPath = job.File;
-        if (!System.IO.File.Exists(fullPath)) return null;
+        var file = TryOpenFlacoraAudio(job.File);
+        if (file != null)
+        {
+            services.GetService<IMemoryCache>()?.Set(new ConfirmedFlacoraTrack(provider, externalId), job.File,
+                new MemoryCacheEntryOptions { Size = 1, SlidingExpiration = TimeSpan.FromMinutes(30) });
+        }
+        return file;
+    }
 
-        var contentType = GetContentType(fullPath);
-        var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        return File(stream, contentType, enableRangeProcessing: true);
+    private readonly record struct ConfirmedFlacoraTrack(string Provider, string Id);
+
+    private FileStreamResult? TryOpenPreviouslyConfirmedFlacoraAudio(string provider, string externalId)
+    {
+        var cache = HttpContext.RequestServices?.GetService<IMemoryCache>();
+        var key = new ConfirmedFlacoraTrack(provider, externalId);
+        if (cache == null || !cache.TryGetValue<string>(key, out var path) || path == null) return null;
+        var result = TryOpenFlacoraAudio(path);
+        if (result == null) cache.Remove(key);
+        return result;
+    }
+
+    private FileStreamResult? TryOpenFlacoraAudio(string path)
+    {
+        var root = HttpContext.RequestServices.GetService<IOptions<FlacoraSettings>>()?.Value.MusicVolume;
+        if (string.IsNullOrEmpty(root) || !Path.IsPathFullyQualified(root) || !Path.IsPathFullyQualified(path))
+            return null;
+        if (Path.GetExtension(path).ToLowerInvariant() is not (".flac" or ".m4a" or ".mp3" or ".ogg" or ".wav" or ".opus"))
+            return null;
+
+        try
+        {
+            // Only open files under the shared mount. Reject links below that mount,
+            // including links in a parent directory, before opening the reported path.
+            var relative = Path.GetRelativePath(root, path);
+            if (Path.IsPathRooted(relative)) return null;
+            var current = Path.GetFullPath(root);
+            foreach (var part in relative.Split(Path.DirectorySeparatorChar))
+            {
+                if (part is "." or "..") return null;
+                current = Path.Combine(current, part);
+                if ((System.IO.File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return null;
+            }
+            return TryOpenConfirmedAudio(current);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            _logger.LogDebug(ex, "Flacora playback path was not accessible in the shared volume");
+            return null;
+        }
+    }
+
+    // Paths come from a completed job or the persisted download mapping, never from
+    // a request parameter. Treat a file disappearing between confirmation and open
+    // as unavailable, not as a fatal playback error.
+    private FileStreamResult? TryOpenConfirmedAudio(string path)
+    {
+        try
+        {
+            if (!System.IO.File.Exists(path)) return null;
+            var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            return File(stream, GetContentType(path), enableRangeProcessing: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "Confirmed playback file is no longer readable");
+            return null;
+        }
     }
 
     private static string? BuildFlacoraTrackUrl(string provider, string externalId)

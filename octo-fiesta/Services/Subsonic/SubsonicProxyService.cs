@@ -1,5 +1,9 @@
+using System.Text.Json;
+using System.Xml;
+using System.Xml.Linq;
 using Microsoft.AspNetCore.Mvc;
 using octo_fiesta.Models.Settings;
+using octo_fiesta.Services.Common;
 
 namespace octo_fiesta.Services.Subsonic;
 
@@ -171,8 +175,16 @@ public class SubsonicProxyService
     /// </summary>
     public async Task<IActionResult> RelayStreamAsync(
         Dictionary<string, string> parameters,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<FileStreamResult?>? openConfirmedFallback = null)
     {
+        IActionResult? Fallback() => cancellationToken.IsCancellationRequested ? null : openConfirmedFallback?.Invoke();
+        using var deadline = openConfirmedFallback == null
+            ? null : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        // When the file is already available, don't make the player wait on a busy server.
+        deadline?.CancelAfter(TimeSpan.FromSeconds(2));
+        var upstreamToken = deadline?.Token ?? cancellationToken;
+        HttpResponseMessage? response = null;
         try
         {
             // Get HTTP context for request/response forwarding
@@ -205,20 +217,24 @@ public class SubsonicProxyService
                 request.Headers.TryAddWithoutValidation("If-Range", ifRange.ToArray());
             }
             
-            var response = await _httpClient.SendAsync(
-                request, 
-                HttpCompletionOption.ResponseHeadersRead, 
-                cancellationToken);
-            
+            response = await _httpClient.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, upstreamToken);
+            var status = (int)response.StatusCode;
             if (!response.IsSuccessStatusCode)
             {
-                return new StatusCodeResult((int)response.StatusCode);
+                if (status is 404 or 429 or >= 500 && Fallback() is { } fallback)
+                    return fallback;
+                return new StatusCodeResult(status);
             }
 
-            // Forward HTTP status code (e.g., 206 Partial Content for range requests)
-            outgoingResponse.StatusCode = (int)response.StatusCode;
+            // Navidrome can also report a missing track as a Subsonic error inside HTTP 200.
+            if (openConfirmedFallback != null && await IsMissingTrackAsync(response.Content, upstreamToken)
+                && Fallback() is { } missingFallback)
+                return missingFallback;
 
-            // Forward streaming-required headers from upstream response
+            var stream = await HttpResponseStream.CreateAsync(response, upstreamToken);
+            var contentType = response.Content.Headers.ContentType?.ToString() ?? "audio/mpeg";
+            outgoingResponse.StatusCode = status;
             foreach (var header in StreamingRequiredHeaders)
             {
                 if (response.Headers.TryGetValues(header, out var values) ||
@@ -228,20 +244,58 @@ public class SubsonicProxyService
                 }
             }
 
-            var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            var contentType = response.Content.Headers.ContentType?.ToString() ?? "audio/mpeg";
-            
-            return new FileStreamResult(stream, contentType)
-            {
-                EnableRangeProcessing = true
-            };
+            // FileStreamResult now owns the upstream response through the stream wrapper.
+            response = null;
+            return new FileStreamResult(stream, contentType) { EnableRangeProcessing = true };
         }
         catch (Exception ex)
         {
+            if (response == null && (ex is HttpRequestException or OperationCanceledException)
+                && Fallback() is { } fallback)
+                return fallback;
             return new ObjectResult(new { error = $"Error streaming from Subsonic: {ex.Message}" })
             {
                 StatusCode = 500
             };
+        }
+        finally
+        {
+            response?.Dispose();
+        }
+    }
+
+    private static async Task<bool> IsMissingTrackAsync(HttpContent content, CancellationToken cancellationToken)
+    {
+        var mediaType = content.Headers.ContentType?.MediaType;
+        if (mediaType is not ("application/json" or "application/xml" or "text/xml")) return false;
+        // Error envelopes are small. Don't buffer audio or an unbounded upstream response.
+        if (content.Headers.ContentLength is > 16_384) return false;
+        await content.LoadIntoBufferAsync(16_384, cancellationToken);
+        var body = await content.ReadAsStringAsync(cancellationToken);
+        try
+        {
+            if (mediaType == "application/json")
+            {
+                using var json = JsonDocument.Parse(body);
+                return json.RootElement.ValueKind == JsonValueKind.Object
+                    && json.RootElement.TryGetProperty("subsonic-response", out var envelope)
+                    && envelope.ValueKind == JsonValueKind.Object
+                    && envelope.TryGetProperty("status", out var status)
+                    && status.ValueKind == JsonValueKind.String && status.GetString() == "failed"
+                    && envelope.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object
+                    && error.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.Number
+                    && code.TryGetInt32(out var number) && number == 70;
+            }
+
+            using var reader = XmlReader.Create(new StringReader(body),
+                new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+            var root = XDocument.Load(reader).Root;
+            return root?.Name.LocalName == "subsonic-response" && (string?)root.Attribute("status") == "failed"
+                && (string?)root.Element(root.Name.Namespace + "error")?.Attribute("code") == "70";
+        }
+        catch (Exception ex) when (ex is JsonException or System.Xml.XmlException)
+        {
+            return false;
         }
     }
 }

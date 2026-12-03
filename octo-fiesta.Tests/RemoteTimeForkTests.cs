@@ -31,6 +31,7 @@ public class RemoteTimeForkTests : IClassFixture<RemoteTimeForkTests.App>
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task TheServerTellsItsTimeWithoutSigningIn()
     {
         var client = _app.CreateClient();

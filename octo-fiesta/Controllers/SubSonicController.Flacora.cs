@@ -1,6 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 using octo_fiesta.Services.Subsonic;
 
 namespace octo_fiesta.Controllers;
@@ -13,8 +12,11 @@ public partial class SubsonicController
     /// </summary>
     private async Task<IActionResult?> TryStreamViaFlacoraAsync(string provider, string externalId, CancellationToken ct)
     {
-        var flacora = HttpContext.RequestServices.GetService<FlacoraClient>();
-        var settings = HttpContext.RequestServices.GetService<IOptions<FlacoraSettings>>();
+        var services = HttpContext.RequestServices;
+        if (services == null) return null;
+
+        var flacora = services.GetService<FlacoraClient>();
+        var settings = services.GetService<Microsoft.Extensions.Options.IOptions<FlacoraSettings>>();
         if (flacora == null || settings?.Value?.MusicVolume == null) return null;
 
         // Build the track URL that Flacora understands from provider + id

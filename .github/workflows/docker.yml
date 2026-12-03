@@ -9,7 +9,7 @@ on:
 env:
   DOTNET_VERSION: "9.0.x"
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  IMAGE_NAME: benjithatfoxguy/octo-fiesta
 
 jobs:
   build-and-test:

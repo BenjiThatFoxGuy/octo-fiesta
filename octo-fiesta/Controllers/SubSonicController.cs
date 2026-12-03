@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.DependencyInjection;
 using octo_fiesta.Models.Domain;
 using octo_fiesta.Models.Settings;
 using octo_fiesta.Models.Download;
@@ -1768,6 +1769,12 @@ public partial class SubsonicController : ControllerBase
     [Route("{**endpoint}")]
     public async Task<IActionResult> GenericEndpoint(string endpoint)
     {
+        if (!endpoint.StartsWith("rest/getOpenSubsonicExtensions", StringComparison.OrdinalIgnoreCase))
+        {
+            await HttpContext.RequestServices.GetRequiredService<NavidromeGatewayProxy>().ForwardAsync(HttpContext);
+            return new EmptyResult();
+        }
+
         // Capture credentials from any request (including catch-all)
         var parameters = await ExtractAllParameters();
         

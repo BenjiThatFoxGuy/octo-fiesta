@@ -28,6 +28,14 @@ if (TidalLoginCommand.IsRequested(args))
 builder.Services.AddControllers();
 builder.Services.AddForkFeatures(builder.Configuration);
 builder.Services.AddHttpClient();
+builder.Services.AddHttpClient(NavidromeGatewayProxy.ClientName)
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        AutomaticDecompression = System.Net.DecompressionMethods.None
+    });
+builder.Services.AddSingleton<NavidromeGatewayProxy>();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddHttpContextAccessor();
@@ -210,7 +218,19 @@ builder.Services.AddCors(options =>
 var app = builder.Build();
 
 // Configure the HTTP request pipeline.
-// Enable request body buffering FIRST to allow multiple reads (for proxy forwarding)
+// Non-Subsonic requests are Navidrome's web UI and API. Stream them unchanged
+// before body buffering, Octo's authentication, and its controller catch-all.
+app.Use(async (context, next) =>
+{
+    if (!context.Request.Path.StartsWithSegments("/rest", StringComparison.OrdinalIgnoreCase))
+    {
+        await context.RequestServices.GetRequiredService<NavidromeGatewayProxy>().ForwardAsync(context);
+        return;
+    }
+    await next();
+});
+
+// Enable buffering only for Subsonic requests that Octo parses itself.
 app.UseRequestBodyBuffering();
 
 // A browser's preflight carries no credentials, so CORS answers it before authentication

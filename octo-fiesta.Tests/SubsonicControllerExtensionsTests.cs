@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Xml.Linq;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -19,6 +20,39 @@ namespace octo_fiesta.Tests;
 
 public class SubsonicControllerExtensionsTests
 {
+    [Fact]
+    public async Task UnknownSubsonicEndpointUsesTheStreamingGateway()
+    {
+        var handler = new Mock<HttpMessageHandler>();
+        handler.Protected().Setup<Task<HttpResponseMessage>>(
+            "SendAsync", ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("proxied")
+            });
+        var factory = new Mock<IHttpClientFactory>();
+        factory.Setup(x => x.CreateClient(It.IsAny<string>())).Returns(new HttpClient(handler.Object));
+        var settings = Options.Create(new SubsonicSettings { Url = "http://navidrome:4533" });
+        var responseBuilder = new SubsonicResponseBuilder();
+        var controller = new SubsonicController(
+            settings, new Mock<IMusicMetadataService>().Object, new Mock<ILocalLibraryService>().Object,
+            new Mock<IDownloadService>().Object, new SubsonicRequestParser(), responseBuilder,
+            new SubsonicModelMapper(responseBuilder, new Mock<ILogger<SubsonicModelMapper>>().Object),
+            new SubsonicProxyService(factory.Object, settings, new HttpContextAccessor()),
+            new Mock<IHostApplicationLifetime>().Object, new Mock<ILogger<SubsonicController>>().Object);
+        var context = new DefaultHttpContext();
+        context.Request.Path = "/rest/getPlaylists";
+        context.Request.Host = new HostString("music.example.test");
+        context.Response.Body = new MemoryStream();
+        context.RequestServices = new Microsoft.Extensions.DependencyInjection.ServiceCollection()
+            .AddSingleton(new NavidromeGatewayProxy(factory.Object, settings)).BuildServiceProvider();
+        controller.ControllerContext = new ControllerContext { HttpContext = context };
+
+        Assert.IsType<EmptyResult>(await controller.GenericEndpoint("rest/getPlaylists"));
+        context.Response.Body.Position = 0;
+        Assert.Equal("proxied", await new StreamReader(context.Response.Body).ReadToEndAsync());
+    }
+
     [Theory]
     [InlineData("json", "rest/getOpenSubsonicExtensions.view", false)]
     [InlineData("xml", "rest/getOpenSubsonicExtensions", false)]

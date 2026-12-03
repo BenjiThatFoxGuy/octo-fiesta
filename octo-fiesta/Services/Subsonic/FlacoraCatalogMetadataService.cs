@@ -28,12 +28,19 @@ public sealed class FlacoraCatalogMetadataService(
             ? SearchCatalogAsync(query) : Task.FromResult(new List<Album>());
         await Task.WhenAll(main, catalog);
         var result = await main;
+        
+        // Reserve some album slots for catalog results so they don't get pushed out
+        // by primary providers (Deezer, etc.) that fill the entire albumLimit.
+        var catalogAlbums = (await catalog).Take(Math.Clamp(albumLimit, 0, 250)).ToList();
+        var maxPrimaryAlbums = Math.Max(0, albumLimit - Math.Min(catalogAlbums.Count, Math.Max(1, albumLimit / 4)));
+        var primaryAlbums = result.Albums.Take(maxPrimaryAlbums).ToList();
+        
         // Do not mutate a primary provider's cached search response.
         return new SearchResult
         {
             Songs = result.Songs,
             Artists = result.Artists,
-            Albums = result.Albums.Concat((await catalog).Take(Math.Clamp(albumLimit, 0, 250))).ToList()
+            Albums = primaryAlbums.Concat(catalogAlbums).ToList()
         };
     }
 

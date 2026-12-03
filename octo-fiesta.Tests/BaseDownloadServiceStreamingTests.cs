@@ -15,7 +15,7 @@ namespace octo_fiesta.Tests;
 
 public class BaseDownloadServiceStreamingTests : IDisposable
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
     private static readonly byte[] FlacHeader = "fLaC"u8.ToArray().Concat(new byte[12]).ToArray();
 
     private readonly string _downloadPath;

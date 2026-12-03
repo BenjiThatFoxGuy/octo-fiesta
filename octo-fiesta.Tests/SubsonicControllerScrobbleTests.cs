@@ -160,7 +160,7 @@ public class SubsonicControllerScrobbleTests
             },
             proxyResponse: new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("ok")
+                Content = new StringContent("<subsonic-response status=\"ok\"><scrobble/></subsonic-response>", System.Text.Encoding.UTF8, "application/xml")
             },
             captureRequest: req => capturedRequest = req);
 

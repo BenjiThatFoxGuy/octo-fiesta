@@ -251,4 +251,12 @@ public partial class SubsonicSettings
     /// automation, avoiding costly full library scans (e.g. Plex via Plexsonic).
     /// </summary>
     public bool DisableLibraryScan { get; set; } = false;
+
+    /// <summary>
+    /// Proxy the Navidrome web panel (non-/rest/ paths) through the gateway (default: true).
+    /// Environment variable: PROXY_WEB_PANEL
+    /// Set to false when a reverse proxy such as nori-web already serves /app/*, /auth/*,
+    /// /share/*, etc. and Navidrome traffic should not be doubled through octo-fiesta.
+    /// </summary>
+    public bool ProxyWebPanel { get; set; } = true;
 }

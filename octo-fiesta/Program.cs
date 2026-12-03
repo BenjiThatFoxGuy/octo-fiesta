@@ -220,11 +220,21 @@ var app = builder.Build();
 // Configure the HTTP request pipeline.
 // Non-Subsonic requests are Navidrome's web UI and API. Stream them unchanged
 // before body buffering, Octo's authentication, and its controller catch-all.
+// When ProxyWebPanel is false (nori-web sits in front), skip the proxy and let
+// ASP.NET return 404 for paths it does not handle.
 app.Use(async (context, next) =>
 {
     if (!context.Request.Path.StartsWithSegments("/rest", StringComparison.OrdinalIgnoreCase))
     {
-        await context.RequestServices.GetRequiredService<NavidromeGatewayProxy>().ForwardAsync(context);
+        var proxyWebPanel = context.RequestServices
+            .GetRequiredService<IOptions<SubsonicSettings>>().Value.ProxyWebPanel;
+        if (proxyWebPanel)
+        {
+            await context.RequestServices.GetRequiredService<NavidromeGatewayProxy>().ForwardAsync(context);
+            return;
+        }
+
+        await next();
         return;
     }
     await next();

@@ -56,6 +56,53 @@ public class FlacoraClientTests
     }
 
     [Fact]
+    public async Task SearchCatalogAsync_UsesExplicitProviderAndReadsAlbumPage()
+    {
+        string? capturedUri = null;
+        string? capturedBody = null;
+        var handler = new FakeHandler(async request =>
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            capturedUri = request.RequestUri?.AbsoluteUri;
+            capturedBody = await request.Content!.ReadAsStringAsync();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {
+                      "provider": "khinsider-catalog",
+                      "page": {
+                        "title": "Search results",
+                        "items": [{
+                          "kind": "album",
+                          "title": "Sonic Adventure",
+                          "detail": "",
+                          "url": "https://downloads.khinsider.com/game-soundtracks/album/sonic-adventure",
+                          "artwork": null
+                        }],
+                        "next": null,
+                        "artwork": null,
+                        "sections": []
+                      }
+                    }
+                    """, Encoding.UTF8, "application/json")
+            };
+        });
+
+        var result = await CreateClient(handler).SearchCatalogAsync("Sonic Adventure", "khinsider-catalog");
+
+        Assert.Equal("http://flacora:8080/api/integration/catalog/search", capturedUri);
+        using var payload = JsonDocument.Parse(capturedBody!);
+        Assert.Equal("Sonic Adventure", payload.RootElement.GetProperty("query").GetString());
+        Assert.Equal("khinsider-catalog", payload.RootElement.GetProperty("provider").GetString());
+        Assert.NotNull(result);
+        Assert.Equal("khinsider-catalog", result.Provider);
+        var album = Assert.Single(result.Page.Items);
+        Assert.Equal("album", album.Kind);
+        Assert.Equal("Sonic Adventure", album.Title);
+        Assert.Equal("https://downloads.khinsider.com/game-soundtracks/album/sonic-adventure", album.Url);
+    }
+
+    [Fact]
     public async Task GetJobAsync_ReturnsNullOn404()
     {
         var handler = new FakeHandler(_ =>

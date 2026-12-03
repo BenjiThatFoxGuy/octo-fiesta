@@ -36,6 +36,22 @@ public class ExternalSongSuffixTests
     }
 
     [Fact]
+    public void ProviderLabelDoesNotMisreportTheExpectedPlaybackFormat()
+    {
+        var song = External("qobuz", "1");
+        song.ExpectedFormat = AudioFormat.Flac(24, 96);
+        var json = Builder().ConvertSongToJson(song);
+        Assert.Equal("Qobuz", json["suffix"]);
+        Assert.Equal("audio/flac", json["contentType"]);
+        Assert.Equal(4608, json["bitRate"]);
+
+        var decision = System.Text.Json.JsonSerializer.Serialize(
+            ((Microsoft.AspNetCore.Mvc.JsonResult)Builder().CreateTranscodeDecisionResponse(song, "https")).Value);
+        Assert.Contains("\"container\":\"flac\"", decision);
+        Assert.Contains("\"codec\":\"flac\"", decision);
+    }
+
+    [Fact]
     public void TranscodeDecisionStillReportsMp3ForAnUndownloadedSong()
     {
         var json = System.Text.Json.JsonSerializer.Serialize(

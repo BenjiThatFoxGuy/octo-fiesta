@@ -727,13 +727,17 @@ public partial class SubsonicResponseBuilder
     public IActionResult CreateTranscodeDecisionResponse(Song? song, string protocol)
     {
         string container = "mp3";
+        string codec = "mp3";
         int bitRate = 128;
         if (song != null)
         {
             var (suffix, _, br) = GetSuffixContentTypeAndBitrate(song);
-            container = suffix;
-            bitRate = br > 0 ? br : 128;
-            if (br == 0) container = "mp3"; // fork: no file yet, the suffix is only the origin label
+            // A provider label is not an audio container. The playback decision must
+            // describe the actual expected stream independently of the display suffix.
+            var expected = string.IsNullOrEmpty(song.LocalPath) && !song.IsLocal ? song.ExpectedFormat : null;
+            container = expected?.Suffix ?? (br == 0 ? "mp3" : suffix);
+            bitRate = expected?.BitRate ?? (br > 0 ? br : 128);
+            codec = expected?.Codec ?? (container == "m4a" ? "aac" : container);
         }
 
         return CreateJsonResponse(new
@@ -749,7 +753,7 @@ public partial class SubsonicResponseBuilder
                 {
                     protocol,
                     container,
-                    codec = container,
+                    codec,
                     audioChannels = 2,
                     audioBitrate = bitRate * 1000
                 }
@@ -772,6 +776,7 @@ public partial class SubsonicResponseBuilder
                 ".flac" => ("flac", "audio/flac", 1411),
                 ".m4a" => ("m4a", "audio/mp4", 320),
                 ".mp3" => ("mp3", "audio/mpeg", 320),
+                ".aac" => ("aac", "audio/aac", 256),
                 _ => ("mp3", "audio/mpeg", 128)
             };
         }
@@ -782,9 +787,18 @@ public partial class SubsonicResponseBuilder
             return ("mp3", "audio/mpeg", 128);
         }
 
-        if (_showExternalProviderInSuffix) return (GetExternalSuffix(song), "audio/mpeg", 0); // fork
+        // The optional display suffix names the origin; keep MIME and bit rate
+        // truthful when the provider knows the audio format before download.
+        if (_showExternalProviderInSuffix)
+            return (GetExternalSuffix(song), song.ExpectedFormat?.ContentType ?? "audio/mpeg", song.ExpectedFormat?.BitRate ?? 0);
 
-        // Default for external providers (Deezer, Qobuz, SquidWTF) without cached file
+        // An undownloaded track should announce the format its provider will deliver.
+        if (song.ExpectedFormat is { } expected)
+        {
+            return (expected.Suffix, expected.ContentType, expected.BitRate);
+        }
+
+        // Providers that cannot tell
         return ("mp3", "audio/mpeg", 128);
     }
 

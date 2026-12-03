@@ -176,6 +176,40 @@ public partial class SubsonicSettings
     /// Values: "Deezer", "Qobuz", "Tidal", "Yandex", "SquidWTF" (deprecated)
     /// </summary>
     public MusicService MusicService { get; set; } = MusicService.Deezer;
+    /// <summary>
+    /// MusicBrainz user tokens per user (username -> token).
+    /// Set env var MUSICBRAINZ_USER_TOKENS as comma-separated "username:token" pairs,
+    /// e.g. "alice:token123,bob:token456".
+    /// Environment variable: MUSICBRAINZ_USER_TOKENS
+    /// </summary>
+    public string? MusicBrainzUserTokens { get; set; }
+    /// <summary>
+    /// Gets the MusicBrainz user token for the specified username.
+    /// Looks up from the MusicBrainzUserTokens configuration string.
+    /// </summary>
+    /// <param name="username">The user to look up the token for.</param>
+    /// <returns>The MusicBrainz user token, or null if not configured.</returns>
+    public string? GetMusicBrainzUserToken(string username)
+    {
+        if (string.IsNullOrEmpty(MusicBrainzUserTokens)) return null;
+
+        var entries = MusicBrainzUserTokens.Split(',')
+            .Select(e => e.Trim())
+            .Where(e => e.Contains(':'))
+            .ToList();
+
+        foreach (var entry in entries)
+        {
+            var colonIndex = entry.IndexOf(':');
+            var user = entry.Substring(0, colonIndex).Trim();
+            var token = entry.Substring(colonIndex + 1).Trim();
+            if (string.Equals(user, username, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(token))
+            {
+                return token;
+            }
+        }
+        return null;
+    }
     
     /// <summary>
     /// Storage mode for downloaded files (default: Permanent)

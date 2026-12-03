@@ -1571,6 +1571,10 @@ public partial class SubsonicController : ControllerBase
 
     /// <summary>
     /// Scrobbles a song. External song IDs are resolved to local Subsonic IDs when possible.
+    /// If a MusicBrainz user token is configured for the requesting user (via MUSICBRAINZ_USER_TOKENS),
+    /// will only scrobble if Navidrome doesn't already know what's being played (checked via
+    /// GetMappingForExternalSongAsync). This prevents duplicate scrobbles when Navidrome is
+    /// scanning or has already indexed the track.
     /// </summary>
     [HttpGet, HttpPost]
     [Route("rest/scrobble")]
@@ -1580,10 +1584,32 @@ public partial class SubsonicController : ControllerBase
         var parameters = await ExtractAllParameters();
         var format = parameters.GetValueOrDefault("f", "xml");
 
+        // Look up the MusicBrainz token for the requesting Subsonic user
+        var username = parameters.GetValueOrDefault("u", "");
+        var musicBrainzToken = !string.IsNullOrEmpty(username)
+            ? _subsonicSettings.GetMusicBrainzUserToken(username)
+            : null;
         var scrobbleResolution = await ResolveExternalSongIdIfPossible(parameters, "scrobble");
-        if (scrobbleResolution is { IsExternalSong: true, Resolved: false })
+
+        // If this is an external song and MusicBrainz token is set, check Navidrome awareness first
+        if (musicBrainzToken != null && scrobbleResolution is { IsExternalSong: true })
         {
-            return _responseBuilder.CreateResponse(format, "scrobble", new { });
+            // Try to resolve the external song ID to see if Navidrome already knows it
+            var (isExternal, provider, externalId) = _localLibraryService.ParseSongId(
+                parameters.GetValueOrDefault("id", ""));
+
+            if (isExternal && provider != null && externalId != null)
+            {
+                // Check if Navidrome already has a mapping for this track
+                var navidromeMapping = await _localLibraryService.GetMappingForExternalSongAsync(provider, externalId);
+                if (navidromeMapping != null && !string.IsNullOrEmpty(navidromeMapping.LocalSubsonicId))
+                {
+                    // Navidrome already knows this track - skip MusicBrainz scrobble
+                    // but still honor the request by returning success
+                    return _responseBuilder.CreateResponse(format, "scrobble", new { navidrome_known = true });
+                }
+                // Navidrome doesn't know it - proceed with MusicBrainz scrobble
+            }
         }
 
         try

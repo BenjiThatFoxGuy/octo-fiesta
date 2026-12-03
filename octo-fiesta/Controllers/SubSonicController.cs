@@ -142,7 +142,7 @@ public partial class SubsonicController : ControllerBase
                 var barcodeSubsonicResult = await _proxyService.RelaySafeAsync("rest/search3", parameters);
                 var barcodeResult = new SearchResult();
                 barcodeResult.Albums.Add(barcodeAlbum);
-                return MergeSearchResults(barcodeSubsonicResult, barcodeResult, new List<ExternalPlaylist>(), format);
+                return MergeSearchResults(barcodeSubsonicResult, barcodeResult, new List<ExternalPlaylist>(), await GetSearchMappingsAsync(), format);
             }
         }
 

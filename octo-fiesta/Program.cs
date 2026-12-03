@@ -13,6 +13,7 @@ using octo_fiesta.Services.Subsonic;
 using octo_fiesta.Services.Common;
 using UpstreamCoverArtService = octo_fiesta.Services.Common.ExternalCoverArtService;
 using octo_fiesta.Middleware;
+using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
 

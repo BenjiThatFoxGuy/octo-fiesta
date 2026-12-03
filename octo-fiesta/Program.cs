@@ -11,6 +11,7 @@ using octo_fiesta.Services.Lyrics;
 using octo_fiesta.Services.Validation;
 using octo_fiesta.Services.Subsonic;
 using octo_fiesta.Services.Common;
+using UpstreamCoverArtService = octo_fiesta.Services.Common.ExternalCoverArtService;
 using octo_fiesta.Middleware;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -27,6 +28,16 @@ if (TidalLoginCommand.IsRequested(args))
 builder.Services.AddControllers();
 builder.Services.AddForkFeatures(builder.Configuration);
 builder.Services.AddHttpClient();
+builder.Services.AddHttpClient(NavidromeGatewayProxy.ClientName)
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        AutomaticDecompression = System.Net.DecompressionMethods.None
+    });
+builder.Services.AddSingleton<NavidromeGatewayProxy>();
+builder.Services.AddHttpClient(FlacoraClient.ClientName);
+builder.Services.AddSingleton<FlacoraClient>();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddHttpContextAccessor();
@@ -52,6 +63,8 @@ builder.Services.Configure<LyricsSettings>(
     builder.Configuration.GetSection("Lyrics"));
 builder.Services.Configure<AppleMusicSettings>(
     builder.Configuration.GetSection("AppleMusic"));
+builder.Services.Configure<FlacoraSettings>(
+    builder.Configuration.GetSection("Flacora"));
 
 DownloadPathResolver.EnsureRootsExist(builder.Configuration);
 
@@ -69,6 +82,7 @@ builder.Services.AddSingleton<ILocalLibraryService, LocalLibraryService>();
 builder.Services.AddSingleton<SubsonicRequestParser>();
 builder.Services.AddSingleton<SubsonicResponseBuilder>();
 builder.Services.AddSingleton<SubsonicModelMapper>();
+builder.Services.AddSingleton<UpstreamCoverArtService>();
 builder.Services.AddScoped<SubsonicProxyService>();
 
 // Lyrics lookup (LRCLIB). Always registered; gated at runtime by Lyrics:Enabled.
@@ -172,6 +186,9 @@ if (!composedProviders && musicService != MusicService.AppleMusic && AppleMusicR
     AppleMusicRegistration.AddAppleMusicAlongside(builder.Services, enableExternalPlaylists);
 }
 
+// Read by the Deezer services and validator, whichever role Deezer has
+builder.Services.AddSingleton<DeezerAccount>();
+
 // Startup validation - register validators
 builder.Services.AddSingleton<IStartupValidator, SubsonicStartupValidator>();
 builder.Services.AddSingleton<IStartupValidator, DeezerStartupValidator>();
@@ -205,7 +222,29 @@ builder.Services.AddCors(options =>
 var app = builder.Build();
 
 // Configure the HTTP request pipeline.
-// Enable request body buffering FIRST to allow multiple reads (for proxy forwarding)
+// Non-Subsonic requests are Navidrome's web UI and API. Stream them unchanged
+// before body buffering, Octo's authentication, and its controller catch-all.
+// When ProxyWebPanel is false (nori-web sits in front), skip the proxy and let
+// ASP.NET return 404 for paths it does not handle.
+app.Use(async (context, next) =>
+{
+    if (!context.Request.Path.StartsWithSegments("/rest", StringComparison.OrdinalIgnoreCase))
+    {
+        var proxyWebPanel = context.RequestServices
+            .GetRequiredService<Microsoft.Extensions.Options.IOptions<SubsonicSettings>>().Value.ProxyWebPanel;
+        if (proxyWebPanel)
+        {
+            await context.RequestServices.GetRequiredService<NavidromeGatewayProxy>().ForwardAsync(context);
+            return;
+        }
+
+        await next();
+        return;
+    }
+    await next();
+});
+
+// Enable buffering only for Subsonic requests that Octo parses itself.
 app.UseRequestBodyBuffering();
 
 // A browser's preflight carries no credentials, so CORS answers it before authentication
@@ -246,7 +285,8 @@ foreach (var url in app.Urls)
 
 Console.WriteLine();
 
-// Wait for shutdown
+// Wait for shutdown, then dispose the services as app.Run() would
 app.WaitForShutdown();
+await app.DisposeAsync();
 
 return 0;

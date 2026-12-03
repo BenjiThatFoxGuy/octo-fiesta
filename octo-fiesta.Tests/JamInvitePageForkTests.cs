@@ -23,6 +23,7 @@ public class JamInvitePageForkTests : IClassFixture<JamInvitePageForkTests.App>
     public JamInvitePageForkTests(App app) => _app = app;
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task TheInvitePageOpensWithoutSigningIn()
     {
         var response = await _app.CreateClient().GetAsync("/nori/jam");

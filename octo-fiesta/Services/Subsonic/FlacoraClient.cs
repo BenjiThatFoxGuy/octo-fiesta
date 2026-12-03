@@ -71,6 +71,24 @@ public sealed class FlacoraClient
         }
     }
 
+    public async Task<FlacoraCatalogResult?> LookupCatalogAsync(
+        string url, string provider, CancellationToken ct = default)
+    {
+        try
+        {
+            using var response = await _client.GetAsync(
+                $"{_baseUrl}/api/integration/catalog/lookup?url={Uri.EscapeDataString(url)}&provider={Uri.EscapeDataString(provider)}", ct);
+            if (!response.IsSuccessStatusCode) return null;
+            return await JsonSerializer.DeserializeAsync<FlacoraCatalogResult>(
+                await response.Content.ReadAsStreamAsync(ct), _jsonOptions, ct);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            _logger.LogDebug(ex, "Flacora catalog lookup unavailable for {Provider}", provider);
+            return null;
+        }
+    }
+
     /// <summary>Poll a running Flacora job by its numeric id.</summary>
     public async Task<FlacoraJob?> GetJobAsync(ulong jobId, CancellationToken ct = default)
     {

@@ -242,10 +242,73 @@ public partial class SubsonicResponseBuilder
     /// Creates a Subsonic response for a playlist represented as an album.
     /// Playlists appear as albums with genre "Playlist".
     /// </summary>
+    /// <summary>
+    /// Creates a getPlaylist response for an external playlist, its tracks as entries.
+    /// </summary>
+    public IActionResult CreatePlaylistResponse(string format, ExternalPlaylist playlist, List<Song> tracks)
+    {
+        var duration = tracks.Sum(s => s.Duration ?? 0);
+        var created = (playlist.CreatedDate ?? DateTime.UtcNow).ToUniversalTime().ToString("o");
+        var owner = playlist.CuratorName ?? PlaylistCurator.ArtistName(playlist);
+
+        if (format == "json")
+        {
+            return CreateJsonResponse(new
+            {
+                status = "ok",
+                version = SubsonicVersion,
+                playlist = new
+                {
+                    id = playlist.Id,
+                    name = playlist.Name,
+                    comment = playlist.Description ?? "",
+                    owner,
+                    @public = true,
+                    songCount = tracks.Count,
+                    duration,
+                    created,
+                    changed = created,
+                    coverArt = playlist.Id,
+                    entry = tracks.Select(s => ConvertSongToJson(s)).ToList()
+                }
+            });
+        }
+
+        var ns = XNamespace.Get(SubsonicNamespace);
+        var playlistElement = new XElement(ns + "playlist",
+            new XAttribute("id", playlist.Id),
+            new XAttribute("name", playlist.Name),
+            new XAttribute("owner", owner),
+            new XAttribute("public", "true"),
+            new XAttribute("songCount", tracks.Count),
+            new XAttribute("duration", duration),
+            new XAttribute("created", created),
+            new XAttribute("changed", created),
+            new XAttribute("coverArt", playlist.Id));
+        if (!string.IsNullOrEmpty(playlist.Description))
+        {
+            playlistElement.Add(new XAttribute("comment", playlist.Description));
+        }
+        foreach (var song in tracks)
+        {
+            var entry = ConvertSongToXml(song, ns);
+            entry.Name = ns + "entry";
+            playlistElement.Add(entry);
+        }
+
+        var doc = new XDocument(
+            new XElement(ns + "subsonic-response",
+                new XAttribute("status", "ok"),
+                new XAttribute("version", SubsonicVersion),
+                playlistElement));
+        return new ContentResult { Content = doc.ToString(), ContentType = "application/xml; charset=utf-8" };
+    }
+
     public IActionResult CreatePlaylistAsAlbumResponse(string format, ExternalPlaylist playlist, List<Song> tracks)
     {
         var totalDuration = tracks.Sum(s => s.Duration ?? 0);
         
+<<<<<<< HEAD
         // Build artist name with emoji and curator
         var artistName = $"🎵 {ProviderNames.Display(playlist.Provider)}";
         if (!string.IsNullOrEmpty(playlist.CuratorName))
@@ -254,6 +317,10 @@ public partial class SubsonicResponseBuilder
         }
         
         var artistId = $"curator-{playlist.Provider}-{playlist.CuratorName?.ToLowerInvariant().Replace(" ", "-") ?? "unknown"}";
+=======
+        var artistName = PlaylistCurator.ArtistName(playlist);
+        var artistId = PlaylistCurator.ArtistId(playlist);
+>>>>>>> upstream/dev
         
         if (format == "json")
         {
@@ -273,6 +340,7 @@ public partial class SubsonicResponseBuilder
                     year = playlist.CreatedDate?.Year ?? 0,
                     genre = "Playlist",
                     isCompilation = false,
+                    isExternal = true,
                     displayArtist = artistName,
                     created = playlist.CreatedDate.HasValue ? playlist.CreatedDate.Value.ToUniversalTime().ToString("o") : System.DateTime.UtcNow.ToString("o"),
                     song = tracks.Select(s => {
@@ -295,6 +363,7 @@ public partial class SubsonicResponseBuilder
             new XAttribute("duration", totalDuration),
             new XAttribute("genre", "Playlist"),
             new XAttribute("coverArt", playlist.Id),
+            new XAttribute("isExternal", "true"),
             new XAttribute("displayArtist", artistName),
             new XAttribute("created", playlist.CreatedDate.HasValue ? playlist.CreatedDate.Value.ToUniversalTime().ToString("o") : System.DateTime.UtcNow.ToString("o"))
         );
@@ -331,10 +400,25 @@ public partial class SubsonicResponseBuilder
     {
         if (format == "json")
         {
+            var artistJson = new Dictionary<string, object?>
+            {
+                ["id"] = artist.Id,
+                ["name"] = artist.Name,
+                ["coverArt"] = artist.Id,
+                ["albumCount"] = albums.Count,
+                ["artistImageUrl"] = artist.ImageUrl,
+                ["album"] = albums.Select(a => ConvertAlbumToJson(a)).ToList()
+            };
+            if (artist.Starred != null)
+            {
+                artistJson["starred"] = artist.Starred;
+            }
+
             return CreateJsonResponse(new 
             { 
                 status = "ok", 
                 version = SubsonicVersion,
+<<<<<<< HEAD
                 artist = new
                 {
                     id = artist.Id,
@@ -346,6 +430,9 @@ public partial class SubsonicResponseBuilder
                         .Concat(albums.Select(a => ConvertAlbumToJson(a)))
                         .ToList()
                 }
+=======
+                artist = artistJson
+>>>>>>> upstream/dev
             });
         }
         
@@ -358,8 +445,13 @@ public partial class SubsonicResponseBuilder
                     new XAttribute("id", artist.Id),
                     new XAttribute("name", artist.Name),
                     new XAttribute("coverArt", artist.Id),
+<<<<<<< HEAD
                     new XAttribute("albumCount", ownedAlbums.Count + albums.Count),
                     ownedAlbums.Select(a => ConvertJsonAlbumToXml(a, ns)),
+=======
+                    new XAttribute("albumCount", albums.Count),
+                    artist.Starred == null ? null : new XAttribute("starred", artist.Starred),
+>>>>>>> upstream/dev
                     albums.Select(a => ConvertAlbumToXml(a, ns))
                 )
             )

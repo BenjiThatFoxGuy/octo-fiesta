@@ -33,9 +33,7 @@ public class SubsonicProxyService
         string endpoint, 
         Dictionary<string, string> parameters)
     {
-        var query = string.Join("&", parameters.Select(kv => 
-            $"{Uri.EscapeDataString(kv.Key)}={Uri.EscapeDataString(kv.Value)}"));
-        var url = $"{_subsonicSettings.Url}/{endpoint}?{query}";
+        var url = $"{_subsonicSettings.Url}/{endpoint}?{BuildQuery(parameters)}";
         
         HttpResponseMessage response = await _httpClient.GetAsync(url);
         response.EnsureSuccessStatusCode();
@@ -45,6 +43,22 @@ public class SubsonicProxyService
         
         return (body, contentType);
     }
+
+    /// <summary>
+    /// Parameters a Subsonic client may repeat, like id=a&amp;id=b. The request parser joins their
+    /// values with commas, so they are split back here for the server to read each one.
+    /// </summary>
+    internal static readonly HashSet<string> RepeatableParameters = new(StringComparer.Ordinal)
+    {
+        "id", "albumId", "artistId", "songId", "songIdToAdd", "songIndexToRemove", "time"
+    };
+
+    internal static string BuildQuery(Dictionary<string, string> parameters) =>
+        string.Join("&", parameters.SelectMany(kv =>
+            (RepeatableParameters.Contains(kv.Key)
+                ? kv.Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                : new[] { kv.Value })
+            .Select(value => $"{Uri.EscapeDataString(kv.Key)}={Uri.EscapeDataString(value)}")));
 
     /// <summary>
     /// Safely relays a request to the Subsonic server, returning null on failure.
@@ -85,6 +99,11 @@ public class SubsonicProxyService
         "Proxy-Authenticate", "Date", "Server", "Vary"
     };
 
+    private static readonly HashSet<string> HopByHopResponseHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Connection", "Keep-Alive", "Transfer-Encoding", "TE", "Trailer", "Upgrade", "Proxy-Authenticate"
+    };
+
     /// <summary>
     /// Relays a request to the Subsonic server, preserving HTTP method, body, and headers.
     /// This provides true transparent proxying for better client compatibility.
@@ -96,8 +115,38 @@ public class SubsonicProxyService
     {
         // Build URL with query string from original request
         var url = $"{_subsonicSettings.Url}/{endpoint}{incomingRequest.QueryString}";
+        using var request = CreateRelayRequest(url, incomingRequest);
+
+        var response = await _httpClient.SendAsync(request, cancellationToken);
         
-        using var request = new HttpRequestMessage(new HttpMethod(incomingRequest.Method), url);
+        var body = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+        var contentType = response.Content.Headers.ContentType?.ToString();
+
+        // Navidrome clients (Feishin in native mode) read pagination and session state from
+        // response headers such as X-Total-Count and X-Nd-Authorization, so they must survive
+        // the relay.
+        var headers = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (var header in response.Headers.Concat(response.Content.Headers))
+        {
+            if (ExcludedResponseHeaders.Contains(header.Key) ||
+                header.Key.StartsWith("Content-", StringComparison.OrdinalIgnoreCase) ||
+                header.Key.StartsWith("Access-Control-", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            headers[header.Key] = header.Value.ToArray();
+        }
+
+        return (body, contentType, (int)response.StatusCode, headers);
+    }
+
+    /// <summary>
+    /// Copies the client's request, its method, headers and body, into a request to the Subsonic server.
+    /// </summary>
+    private static HttpRequestMessage CreateRelayRequest(string url, HttpRequest incomingRequest)
+    {
+        var request = new HttpRequestMessage(new HttpMethod(incomingRequest.Method), url);
         
         // Forward headers (excluding hop-by-hop headers)
         foreach (var header in incomingRequest.Headers)
@@ -136,29 +185,29 @@ public class SubsonicProxyService
                 }
             }
         }
-        
-        var response = await _httpClient.SendAsync(request, cancellationToken);
-        
-        var body = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-        var contentType = response.Content.Headers.ContentType?.ToString();
 
-        // Navidrome clients (Feishin in native mode) read pagination and session state from
-        // response headers such as X-Total-Count and X-Nd-Authorization, so they must survive
-        // the relay.
-        var headers = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        return request;
+    }
+
+    /// <summary>
+    /// Sends the request on to the Subsonic server as it is and streams the answer back unchanged.
+    /// </summary>
+    public async Task ForwardAsync(HttpContext context)
+    {
+        var url = $"{_subsonicSettings.Url}{context.Request.Path}{context.Request.QueryString}";
+        using var request = CreateRelayRequest(url, context.Request);
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
+
+        context.Response.StatusCode = (int)response.StatusCode;
         foreach (var header in response.Headers.Concat(response.Content.Headers))
         {
-            if (ExcludedResponseHeaders.Contains(header.Key) ||
-                header.Key.StartsWith("Content-", StringComparison.OrdinalIgnoreCase) ||
-                header.Key.StartsWith("Access-Control-", StringComparison.OrdinalIgnoreCase))
+            if (!HopByHopResponseHeaders.Contains(header.Key))
             {
-                continue;
+                context.Response.Headers[header.Key] = header.Value.ToArray();
             }
-
-            headers[header.Key] = header.Value.ToArray();
         }
 
-        return (body, contentType, (int)response.StatusCode, headers);
+        await response.Content.CopyToAsync(context.Response.Body, context.RequestAborted);
     }
 
     private static readonly string[] StreamingRequiredHeaders =
@@ -200,9 +249,7 @@ public class SubsonicProxyService
             var incomingRequest = httpContext.Request;
             var outgoingResponse = httpContext.Response;
 
-            var query = string.Join("&", parameters.Select(kv => 
-                $"{Uri.EscapeDataString(kv.Key)}={Uri.EscapeDataString(kv.Value)}"));
-            var url = $"{_subsonicSettings.Url}/rest/stream?{query}";
+            var url = $"{_subsonicSettings.Url}/rest/stream?{BuildQuery(parameters)}";
             
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
 

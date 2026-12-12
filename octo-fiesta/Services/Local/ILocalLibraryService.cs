@@ -34,6 +34,15 @@ public partial interface ILocalLibraryService
     /// </summary>
     Task<LocalSongMapping?> GetMappingForExternalSongAsync(string externalProvider, string externalId);
 
+<<<<<<< HEAD
+=======
+    /// <summary>
+    /// Remembers that the provider has nothing better than the downloaded file at this target
+    /// quality, so the track is not downloaded again for nothing, even after a restart
+    /// </summary>
+    Task MarkUpgradeUnavailableAsync(string externalProvider, string externalId, string targetQuality);
+    
+>>>>>>> upstream/dev
     /// <summary>
     /// Gets the mapping between external ID and local ID
     /// </summary>

@@ -376,6 +376,19 @@ public class DeezerMetadataServiceTests
     }
 
     [Fact]
+    public async Task GetAlbumAsync_TracksCarryTheirIsrcAndTheAlbumBarcode()
+    {
+        SetupSequentialHttpResponses(
+            """{"id":456789,"title":"Test Album","upc":"886449399895","artist":{"id":123,"name":"Test Artist"},"tracklist":"https://api.deezer.com/album/456789/tracks"}""",
+            """{"data":[{"id":111,"title":"Track 1","isrc":"USSM12103949","track_position":1,"artist":{"id":123,"name":"Test Artist"}}]}""");
+
+        var result = await _service.GetAlbumAsync("deezer", "456789");
+
+        Assert.Equal("USSM12103949", result!.Songs.Single().Isrc);
+        Assert.Equal("886449399895", result.Songs.Single().Barcode);
+    }
+
+    [Fact]
     public async Task GetAlbumAsync_WithDeezerProvider_ReturnsAllTracksWithPaginatedTracklist()
     {
         // Arrange
@@ -485,6 +498,37 @@ public class DeezerMetadataServiceTests
 
         // Assert
         Assert.Null(result);
+    }
+
+    [Fact]
+    public async Task GetArtistAlbumsAsync_FollowsNextPages()
+    {
+        // Deezer pages artist albums (25 by default): a big discography must not stop at page one.
+        var requested = new List<string>();
+        var page1 = JsonSerializer.Serialize(new
+        {
+            data = new[] { new { id = 1, title = "Album 1" }, new { id = 2, title = "Album 2" } },
+            next = "https://api.deezer.com/artist/27/albums?limit=500&index=500"
+        });
+        var page2 = JsonSerializer.Serialize(new { data = new[] { new { id = 3, title = "Album 3" } } });
+        _httpMessageHandlerMock.Protected()
+            .Setup<Task<HttpResponseMessage>>("SendAsync", ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync((HttpRequestMessage request, CancellationToken _) =>
+            {
+                var url = request.RequestUri!.ToString();
+                requested.Add(url);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(url.Contains("index=500") ? page2 : page1)
+                };
+            });
+
+        var result = await _service.GetArtistAlbumsAsync("deezer", "27");
+
+        Assert.Equal(new[] { "Album 1", "Album 2", "Album 3" }, result.Select(a => a.Title));
+        Assert.Equal(2, requested.Count);
+        Assert.Contains("limit=500", requested[0]);
+        Assert.Contains("index=500", requested[1]);
     }
 
     private void SetupHttpResponse(string content, HttpStatusCode statusCode = HttpStatusCode.OK)
@@ -845,7 +889,7 @@ public class DeezerMetadataServiceTests
         Assert.Equal(2, result.Count);
         Assert.Equal("Chill Vibes", result[0].Name);
         Assert.Equal(50, result[0].TrackCount);
-        Assert.Equal("pl-deezer-12345", result[0].Id);
+        Assert.Equal("ext-deezer-playlist-12345", result[0].Id);
     }
 
     [Fact]
@@ -874,6 +918,64 @@ public class DeezerMetadataServiceTests
 
         // Assert
         Assert.Single(result);
+    }
+
+    [Fact]
+    public async Task SearchPlaylistsAsync_PutsDeezerEditorialPlaylistsFirst()
+    {
+        // Arrange: the shape of Deezer's live answer for "Christmas" - exact-title
+        // playlists from ordinary users rank above Deezer's own editorial ones.
+        var deezerResponse = new
+        {
+            data = new object[]
+            {
+                new { id = 14654730941, title = "Christmas", nb_tracks = 41, user = new { name = "anonymous" } },
+                new { id = 10990018162, title = "Christmas", nb_tracks = 26, user = new { name = "Ironmonk9" } },
+                new { id = 8454338222, title = "Christmas Hits", nb_tracks = 50, user = new { name = "Laeti - Deezer Pop Editor" } },
+                new { id = 16051493963, title = "Christmas", nb_tracks = 38, user = new { name = "Candace Robinson" } },
+                new { id = 3773404202, title = "Christmas Classics", nb_tracks = 100, user = new { name = "Rudy - Deezer Moods Editor" } }
+            }
+        };
+
+        SetupHttpResponse(JsonSerializer.Serialize(deezerResponse));
+
+        // Act
+        var result = await _service.SearchPlaylistsAsync("christmas", 3);
+
+        // Assert: editorial first in Deezer's order, then the others, cut to the limit
+        Assert.Equal(new[] { "ext-deezer-playlist-8454338222", "ext-deezer-playlist-3773404202", "ext-deezer-playlist-14654730941" },
+            result.Select(p => p.Id).ToArray());
+    }
+
+    [Fact]
+    public async Task SearchPlaylistsAsync_AsksDeezerForAWiderPoolThanTheLimit()
+    {
+        // Arrange
+        Uri? requested = null;
+        _httpMessageHandlerMock
+            .Protected()
+            .Setup<Task<HttpResponseMessage>>("SendAsync", ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>())
+            .Callback<HttpRequestMessage, CancellationToken>((request, _) => requested = request.RequestUri)
+            .ReturnsAsync(new HttpResponseMessage { StatusCode = HttpStatusCode.OK, Content = new StringContent("{\"data\":[]}") });
+
+        // Act
+        await _service.SearchPlaylistsAsync("christmas", 5);
+
+        // Assert
+        Assert.NotNull(requested);
+        Assert.Contains("limit=50", requested!.Query);
+    }
+
+    [Theory]
+    [InlineData("Laeti - Deezer Pop Editor", true)]
+    [InlineData("Rudy - Deezer Moods Editor", true)]
+    [InlineData("Deezer Editor", true)]
+    [InlineData("Tom Cleary", false)]
+    [InlineData("Deezer fan", false)]
+    [InlineData(null, false)]
+    public void IsDeezerEditorial_RecognisesStaffCurators(string? curator, bool expected)
+    {
+        Assert.Equal(expected, DeezerMetadataService.IsDeezerEditorial(curator));
     }
 
     [Fact]
@@ -917,7 +1019,7 @@ public class DeezerMetadataServiceTests
         Assert.NotNull(result);
         Assert.Equal("Best Of Jazz", result.Name);
         Assert.Equal(100, result.TrackCount);
-        Assert.Equal("pl-deezer-12345", result.Id);
+        Assert.Equal("ext-deezer-playlist-12345", result.Id);
     }
 
     [Fact]

@@ -29,6 +29,9 @@ public class SubsonicControllerScrobbleTests
 
     public SubsonicControllerScrobbleTests()
     {
+        // Clear static dedup cache between test runs
+        SubsonicController.ClearScrobbleDedup();
+
         _mockMetadataService = new Mock<IMusicMetadataService>();
         _mockLocalLibraryService = new Mock<ILocalLibraryService>();
         _mockDownloadService = new Mock<IDownloadService>();

@@ -668,6 +668,16 @@ public partial class SubsonicController : ControllerBase
     private static readonly string[] CollaborationWords = { "feat", "featuring", "ft", "with", "and", "x" };
 
     /// <summary>
+    /// Dedup cache: (user, provider, externalId) → last scrobbled time.
+    /// Same track within 60s is a duplicate; longer is a repeat listen.
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset>
+        _recentScrobbles = new();
+
+    /// <summary>Exposed for testing only.</summary>
+    internal static void ClearScrobbleDedup() => _recentScrobbles.Clear();
+
+    /// <summary>
     /// True when a candidate album is credited to the same artist, allowing the provider to
     /// spell out collaborators the library leaves out, as in "No Etiquette feat. Rayna" or
     /// "Dion &amp; The Belmonts". A homonym like "Gary Grimes" does not extend "Grimes" and
@@ -1746,6 +1756,13 @@ public partial class SubsonicController : ControllerBase
     /// </summary>
     private async Task ScrobbleToExternalServicesAsync(string username, string provider, string externalId)
     {
+        if (!TryClaimScrobble(username, provider, externalId))
+        {
+            _logger.LogDebug("Dedup: skipping duplicate scrobble for {User} {Provider}:{ExternalId}",
+                username, provider, externalId);
+            return;
+        }
+
         var configuredServices = _scrobbleServices
             .Where(s => s.IsConfiguredForUser(username))
             .ToList();
@@ -1817,7 +1834,14 @@ public partial class SubsonicController : ControllerBase
             // Wait before scrobbling - cancelled if the client disconnects
             await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
 
-            // Still connected after 30s - fire the scrobble
+            // Still connected after 30s - fire the scrobble (dedup-gated)
+            if (!TryClaimScrobble(username, provider, externalId))
+            {
+                _logger.LogDebug("Dedup: auto-scrobble skipped for {Provider}:{ExternalId} (already scrobbled)",
+                    provider, externalId);
+                return;
+            }
+
             var timestamp = DateTimeOffset.UtcNow;
             var scrobbleTasks = configuredServices.Select(s =>
                 s.ScrobbleAsync(username, track, timestamp));
@@ -1835,6 +1859,37 @@ public partial class SubsonicController : ControllerBase
                 "Auto-scrobble failed for {Provider}:{ExternalId}",
                 provider, externalId);
         }
+    }
+
+    /// <summary>
+    /// Returns true if this scrobble should proceed (not a duplicate).
+    /// Same user + track within 60s is a duplicate; longer gap is a repeat listen.
+    /// Also prunes stale entries older than 5 minutes.
+    /// </summary>
+    private static bool TryClaimScrobble(string username, string provider, string externalId)
+    {
+        var key = $"{username}:{provider}:{externalId}".ToLowerInvariant();
+        var now = DateTimeOffset.UtcNow;
+
+        // Prune stale entries occasionally (every ~100 calls)
+        if (_recentScrobbles.Count > 50)
+        {
+            var cutoff = now.AddMinutes(-5);
+            foreach (var kv in _recentScrobbles)
+            {
+                if (kv.Value < cutoff)
+                    _recentScrobbles.TryRemove(kv.Key, out _);
+            }
+        }
+
+        if (_recentScrobbles.TryGetValue(key, out var lastTime)
+            && now - lastTime < TimeSpan.FromSeconds(60))
+        {
+            return false; // duplicate
+        }
+
+        _recentScrobbles[key] = now;
+        return true;
     }
 
     /// <summary>

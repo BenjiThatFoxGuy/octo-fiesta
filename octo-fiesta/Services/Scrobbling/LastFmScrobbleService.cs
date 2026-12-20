@@ -119,6 +119,59 @@ public class LastFmScrobbleService : IScrobbleService
         }
     }
 
+    public async Task<bool> UpdateNowPlayingAsync(
+        string subsonicUsername,
+        ScrobbleTrack track,
+        CancellationToken cancellationToken = default)
+    {
+        var sessionKey = _sessionStore.GetSessionKey(subsonicUsername);
+        if (string.IsNullOrEmpty(sessionKey) ||
+            string.IsNullOrEmpty(_settings.LastFmApiKey) ||
+            string.IsNullOrEmpty(_settings.LastFmSharedSecret))
+        {
+            return false;
+        }
+
+        var parameters = new SortedDictionary<string, string>
+        {
+            ["method"] = "track.updateNowPlaying",
+            ["api_key"] = _settings.LastFmApiKey,
+            ["sk"] = sessionKey,
+            ["artist"] = track.Artist,
+            ["track"] = track.Track
+        };
+
+        if (!string.IsNullOrEmpty(track.Album))
+            parameters["album"] = track.Album;
+
+        if (track.DurationSeconds.HasValue && track.DurationSeconds.Value > 0)
+            parameters["duration"] = track.DurationSeconds.Value.ToString();
+
+        parameters["api_sig"] = GenerateSignature(parameters, _settings.LastFmSharedSecret);
+
+        var formContent = new FormUrlEncodedContent(
+            parameters.Append(new KeyValuePair<string, string>("format", "json")));
+
+        try
+        {
+            var client = _httpClientFactory.CreateClient("LastFm");
+            var response = await client.PostAsync(ApiUrl, formContent, cancellationToken);
+
+            if (response.IsSuccessStatusCode)
+            {
+                _logger.LogDebug("Updated Last.fm now playing for {User}: {Artist} - {Track}",
+                    subsonicUsername, track.Artist, track.Track);
+                return true;
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Last.fm updateNowPlaying failed for {User}", subsonicUsername);
+            return false;
+        }
+    }
+
     /// <summary>
     /// Generates the Last.fm API signature.
     /// Sort params alphabetically, concatenate key+value, append shared secret, MD5 hash.

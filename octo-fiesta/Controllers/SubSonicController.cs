@@ -215,6 +215,15 @@ public partial class SubsonicController : ControllerBase
             return await _proxyService.RelayStreamAsync(parameters, HttpContext.RequestAborted);
         }
 
+        // Auto-scrobble: fire after a short delay so skips don't count.
+        // Cancelled if the client disconnects before the delay elapses.
+        var username = parameters.GetValueOrDefault("u", "");
+        if (!string.IsNullOrEmpty(username) && !string.IsNullOrEmpty(provider) && !string.IsNullOrEmpty(externalId))
+        {
+            var ct = HttpContext.RequestAborted;
+            _ = AutoScrobbleAfterDelayAsync(username, provider, externalId, ct);
+        }
+
         // The player asks for the cover as playback starts; have it ready by then
         _coverArt.Prefetch(provider!, externalId!);
 
@@ -1772,6 +1781,59 @@ public partial class SubsonicController : ControllerBase
             _logger.LogWarning(ex,
                 "Failed to scrobble {Provider}:{ExternalId} to external services for user {User}",
                 provider, externalId, username);
+        }
+    }
+
+    /// <summary>
+    /// Sends "now playing" to external services immediately, then scrobbles after a delay.
+    /// Cancelled if the client disconnects (stream aborted) before the delay elapses.
+    /// </summary>
+    private async Task AutoScrobbleAfterDelayAsync(
+        string username, string provider, string externalId, CancellationToken cancellationToken)
+    {
+        var configuredServices = _scrobbleServices
+            .Where(s => s.IsConfiguredForUser(username))
+            .ToList();
+
+        if (configuredServices.Count == 0) return;
+
+        try
+        {
+            var song = await _metadataService.GetSongAsync(provider, externalId);
+            if (song == null || string.IsNullOrEmpty(song.Artist) || string.IsNullOrEmpty(song.Title))
+                return;
+
+            var track = new ScrobbleTrack(
+                Artist: song.Artist,
+                Track: song.Title,
+                Album: string.IsNullOrEmpty(song.Album) ? null : song.Album,
+                DurationSeconds: song.Duration);
+
+            // Send now-playing immediately
+            var nowPlayingTasks = configuredServices.Select(s =>
+                s.UpdateNowPlayingAsync(username, track, CancellationToken.None));
+            await Task.WhenAll(nowPlayingTasks);
+
+            // Wait before scrobbling - cancelled if the client disconnects
+            await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
+
+            // Still connected after 30s - fire the scrobble
+            var timestamp = DateTimeOffset.UtcNow;
+            var scrobbleTasks = configuredServices.Select(s =>
+                s.ScrobbleAsync(username, track, timestamp));
+            await Task.WhenAll(scrobbleTasks);
+        }
+        catch (OperationCanceledException)
+        {
+            _logger.LogDebug(
+                "Auto-scrobble cancelled for {Provider}:{ExternalId} (stream ended early)",
+                provider, externalId);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex,
+                "Auto-scrobble failed for {Provider}:{ExternalId}",
+                provider, externalId);
         }
     }
 

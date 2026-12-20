@@ -26,6 +26,12 @@ public interface IScrobbleService
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Update "now playing" status for the given Subsonic user.
+    /// </summary>
+    Task<bool> UpdateNowPlayingAsync(string subsonicUsername, ScrobbleTrack track,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Human-readable name for logging.
     /// </summary>
     string ServiceName { get; }

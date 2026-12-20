@@ -232,6 +232,13 @@ public partial class SubsonicSettings
     public string? LastFmUserSessions { get; set; }
 
     /// <summary>
+    /// File path for persisting Last.fm session keys (from the web auth flow).
+    /// Defaults to "./lastfm-sessions.json" relative to the working directory.
+    /// Environment variable: Subsonic__LastFmSessionStore
+    /// </summary>
+    public string? LastFmSessionStore { get; set; }
+
+    /// <summary>
     /// Gets the Last.fm session key for the specified username.
     /// </summary>
     public string? GetLastFmSessionKey(string username)

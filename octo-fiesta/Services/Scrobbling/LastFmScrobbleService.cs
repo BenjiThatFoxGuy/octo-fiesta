@@ -9,14 +9,15 @@ namespace octo_fiesta.Services.Scrobbling;
 
 /// <summary>
 /// Scrobbles tracks to Last.fm via their API.
-/// Requires LASTFM_API_KEY, LASTFM_SHARED_SECRET, and per-user session keys
-/// via LASTFM_USER_SESSIONS (comma-separated "username:sessionkey" pairs).
+/// Session keys are resolved from the LastFmSessionStore (file-persisted from the
+/// web auth flow) with a fallback to the env var LastFmUserSessions.
 /// </summary>
 public class LastFmScrobbleService : IScrobbleService
 {
     private const string ApiUrl = "https://ws.audioscrobbler.com/2.0/";
 
     private readonly SubsonicSettings _settings;
+    private readonly LastFmSessionStore _sessionStore;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<LastFmScrobbleService> _logger;
 
@@ -24,10 +25,12 @@ public class LastFmScrobbleService : IScrobbleService
 
     public LastFmScrobbleService(
         IOptions<SubsonicSettings> settings,
+        LastFmSessionStore sessionStore,
         IHttpClientFactory httpClientFactory,
         ILogger<LastFmScrobbleService> logger)
     {
         _settings = settings.Value;
+        _sessionStore = sessionStore;
         _httpClientFactory = httpClientFactory;
         _logger = logger;
     }
@@ -36,7 +39,7 @@ public class LastFmScrobbleService : IScrobbleService
     {
         return !string.IsNullOrEmpty(_settings.LastFmApiKey)
             && !string.IsNullOrEmpty(_settings.LastFmSharedSecret)
-            && !string.IsNullOrEmpty(_settings.GetLastFmSessionKey(subsonicUsername));
+            && _sessionStore.HasSession(subsonicUsername);
     }
 
     public async Task<bool> ScrobbleAsync(
@@ -45,7 +48,7 @@ public class LastFmScrobbleService : IScrobbleService
         DateTimeOffset timestamp,
         CancellationToken cancellationToken = default)
     {
-        var sessionKey = _settings.GetLastFmSessionKey(subsonicUsername);
+        var sessionKey = _sessionStore.GetSessionKey(subsonicUsername);
         if (string.IsNullOrEmpty(sessionKey) ||
             string.IsNullOrEmpty(_settings.LastFmApiKey) ||
             string.IsNullOrEmpty(_settings.LastFmSharedSecret))

@@ -99,6 +99,8 @@ builder.Services.AddHttpClient(LrclibLyricsService.HttpClientName, client =>
 });
 
 // Last.fm scrobbling. Always registered; no-ops at runtime when LASTFM_* env vars are absent.
+builder.Services.AddSingleton<LastFmSessionStore>();
+builder.Services.AddSingleton<LastFmAuthService>();
 builder.Services.AddSingleton<IScrobbleService, LastFmScrobbleService>();
 builder.Services.AddHttpClient("LastFm", client =>
 {

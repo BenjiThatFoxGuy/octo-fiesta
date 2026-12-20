@@ -12,6 +12,7 @@ public class LastFmScrobbleServiceTests
 {
     private readonly IOptions<SubsonicSettings> _settings;
     private readonly Mock<ILogger<LastFmScrobbleService>> _mockLogger;
+    private readonly LastFmSessionStore _sessionStore;
 
     public LastFmScrobbleServiceTests()
     {
@@ -20,9 +21,14 @@ public class LastFmScrobbleServiceTests
             Url = "http://localhost:4533",
             LastFmApiKey = "test_api_key",
             LastFmSharedSecret = "test_shared_secret",
-            LastFmUserSessions = "benji:session_abc123,leon:session_def456"
+            LastFmUserSessions = "benji:session_abc123,leon:session_def456",
+            // Use a non-existent path so it falls back to env var config
+            LastFmSessionStore = Path.Combine(Path.GetTempPath(), $"lastfm-test-{Guid.NewGuid()}.json")
         });
         _mockLogger = new Mock<ILogger<LastFmScrobbleService>>();
+        _sessionStore = new LastFmSessionStore(
+            _settings,
+            new Mock<ILogger<LastFmSessionStore>>().Object);
     }
 
     private (LastFmScrobbleService Service, Mock<HttpMessageHandler> Handler) CreateService(
@@ -44,7 +50,7 @@ public class LastFmScrobbleServiceTests
         var mockFactory = new Mock<IHttpClientFactory>();
         mockFactory.Setup(x => x.CreateClient("LastFm")).Returns(httpClient);
 
-        var service = new LastFmScrobbleService(_settings, mockFactory.Object, _mockLogger.Object);
+        var service = new LastFmScrobbleService(_settings, _sessionStore, mockFactory.Object, _mockLogger.Object);
         return (service, mockHandler);
     }
 
@@ -73,10 +79,14 @@ public class LastFmScrobbleServiceTests
             Url = "http://localhost:4533",
             LastFmApiKey = null,
             LastFmSharedSecret = "secret",
-            LastFmUserSessions = "benji:session123"
+            LastFmUserSessions = "benji:session123",
+            LastFmSessionStore = Path.Combine(Path.GetTempPath(), $"lastfm-test-{Guid.NewGuid()}.json")
         });
+        var noKeyStore = new LastFmSessionStore(
+            noKeySettings,
+            new Mock<ILogger<LastFmSessionStore>>().Object);
         var mockFactory = new Mock<IHttpClientFactory>();
-        var service = new LastFmScrobbleService(noKeySettings, mockFactory.Object, _mockLogger.Object);
+        var service = new LastFmScrobbleService(noKeySettings, noKeyStore, mockFactory.Object, _mockLogger.Object);
         Assert.False(service.IsConfiguredForUser("benji"));
     }
 
@@ -122,7 +132,6 @@ public class LastFmScrobbleServiceTests
         var result = await service.ScrobbleAsync("unknownuser", track, DateTimeOffset.UtcNow);
 
         Assert.False(result);
-        // Should not make any HTTP call
         handler.Protected().Verify(
             "SendAsync",
             Times.Never(),
@@ -151,7 +160,7 @@ public class LastFmScrobbleServiceTests
         var mockFactory = new Mock<IHttpClientFactory>();
         mockFactory.Setup(x => x.CreateClient("LastFm")).Returns(httpClient);
 
-        var service = new LastFmScrobbleService(_settings, mockFactory.Object, _mockLogger.Object);
+        var service = new LastFmScrobbleService(_settings, _sessionStore, mockFactory.Object, _mockLogger.Object);
 
         var track = new ScrobbleTrack("Daft Punk", "Around the World", "Homework", 428);
         var timestamp = DateTimeOffset.Parse("2026-12-20T12:00:00Z");
@@ -175,7 +184,6 @@ public class LastFmScrobbleServiceTests
     [Fact]
     public void GenerateSignature_ProducesCorrectMd5()
     {
-        // The Last.fm API signature is: sort params by key, concat key+value, append secret, MD5
         var parameters = new SortedDictionary<string, string>
         {
             ["api_key"] = "testkey",
@@ -186,7 +194,6 @@ public class LastFmScrobbleServiceTests
 
         var sig = LastFmScrobbleService.GenerateSignature(parameters, "testsecret");
 
-        // Verify it's a 32-char hex string (MD5)
         Assert.Equal(32, sig.Length);
         Assert.Matches("^[0-9a-f]{32}$", sig);
     }
@@ -227,5 +234,55 @@ public class LastFmScrobbleServiceTests
         var sig2 = LastFmScrobbleService.GenerateSignature(parameters, "secret");
 
         Assert.Equal(sig1, sig2);
+    }
+
+    [Fact]
+    public async Task SessionStore_PersistsAndReloads()
+    {
+        var tempPath = Path.Combine(Path.GetTempPath(), $"lastfm-test-persist-{Guid.NewGuid()}.json");
+        try
+        {
+            var storeSettings = Options.Create(new SubsonicSettings
+            {
+                Url = "http://localhost:4533",
+                LastFmSessionStore = tempPath
+            });
+            var storeLogger = new Mock<ILogger<LastFmSessionStore>>().Object;
+
+            // Save a session
+            var store1 = new LastFmSessionStore(storeSettings, storeLogger);
+            await store1.SaveSessionAsync("testuser", "sk_12345", "lastfm_user");
+
+            Assert.Equal("sk_12345", store1.GetSessionKey("testuser"));
+            Assert.Equal("lastfm_user", store1.GetLastFmUsername("testuser"));
+
+            // Reload from disk
+            var store2 = new LastFmSessionStore(storeSettings, storeLogger);
+            Assert.Equal("sk_12345", store2.GetSessionKey("testuser"));
+            Assert.Equal("lastfm_user", store2.GetLastFmUsername("testuser"));
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
+    }
+
+    [Fact]
+    public void SessionStore_FallsBackToEnvVar()
+    {
+        // Session store with no file but env var config
+        var envSettings = Options.Create(new SubsonicSettings
+        {
+            Url = "http://localhost:4533",
+            LastFmUserSessions = "envuser:env_session_key",
+            LastFmSessionStore = Path.Combine(Path.GetTempPath(), $"lastfm-test-{Guid.NewGuid()}.json")
+        });
+        var store = new LastFmSessionStore(
+            envSettings,
+            new Mock<ILogger<LastFmSessionStore>>().Object);
+
+        Assert.Equal("env_session_key", store.GetSessionKey("envuser"));
+        Assert.True(store.HasSession("envuser"));
+        Assert.Null(store.GetLastFmUsername("envuser")); // env var doesn't store last.fm username
     }
 }

@@ -210,6 +210,58 @@ public partial class SubsonicSettings
         }
         return null;
     }
+
+    /// <summary>
+    /// Last.fm API key for scrobbling.
+    /// Environment variable: Subsonic__LastFmApiKey (or Subsonic:LastFmApiKey)
+    /// </summary>
+    public string? LastFmApiKey { get; set; }
+
+    /// <summary>
+    /// Last.fm shared secret for API signature generation.
+    /// Environment variable: Subsonic__LastFmSharedSecret
+    /// </summary>
+    public string? LastFmSharedSecret { get; set; }
+
+    /// <summary>
+    /// Last.fm session keys per user (username -> session key).
+    /// Set env var Subsonic__LastFmUserSessions as comma-separated "username:sessionkey" pairs,
+    /// e.g. "alice:session123,bob:session456".
+    /// Environment variable: Subsonic__LastFmUserSessions
+    /// </summary>
+    public string? LastFmUserSessions { get; set; }
+
+    /// <summary>
+    /// File path for persisting Last.fm session keys (from the web auth flow).
+    /// Defaults to "./lastfm-sessions.json" relative to the working directory.
+    /// Environment variable: Subsonic__LastFmSessionStore
+    /// </summary>
+    public string? LastFmSessionStore { get; set; }
+
+    /// <summary>
+    /// Gets the Last.fm session key for the specified username.
+    /// </summary>
+    public string? GetLastFmSessionKey(string username)
+    {
+        if (string.IsNullOrEmpty(LastFmUserSessions)) return null;
+
+        var entries = LastFmUserSessions.Split(',')
+            .Select(e => e.Trim())
+            .Where(e => e.Contains(':'))
+            .ToList();
+
+        foreach (var entry in entries)
+        {
+            var colonIndex = entry.IndexOf(':');
+            var user = entry.Substring(0, colonIndex).Trim();
+            var sessionKey = entry.Substring(colonIndex + 1).Trim();
+            if (string.Equals(user, username, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(sessionKey))
+            {
+                return sessionKey;
+            }
+        }
+        return null;
+    }
     
     /// <summary>
     /// Storage mode for downloaded files (default: Permanent)

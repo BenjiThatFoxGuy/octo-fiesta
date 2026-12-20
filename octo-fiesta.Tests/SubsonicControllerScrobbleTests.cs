@@ -104,110 +104,54 @@ public class SubsonicControllerScrobbleTests
     }
 
     [Fact]
-    public async Task Scrobble_WithResolvableExternalId_UsesLocalId()
+    public async Task Scrobble_LocalSong_RelaysToNavidrome()
     {
-        // Arrange
+        // Local song ID - relay to Navidrome, it handles its own scrobbling
         _mockLocalLibraryService
-            .Setup(x => x.ParseExternalId("ext-qobuz-song-123"))
-            .Returns((true, "qobuz", "song", "123"));
-        _mockLocalLibraryService
-            .Setup(x => x.ParseSongId("ext-qobuz-song-123"))
-            .Returns((true, "qobuz", "123"));
-        _mockLocalLibraryService
-            .Setup(x => x.GetLocalIdForExternalSongAsync("qobuz", "123"))
-            .ReturnsAsync("9981");
-        _mockLocalLibraryService
-            .Setup(x => x.GetMappingForExternalSongAsync("qobuz", "123"))
-            .ReturnsAsync(new LocalSongMapping
-            {
-                ExternalProvider = "qobuz",
-                ExternalId = "123",
-                LocalSubsonicId = "9981"
-            });
+            .Setup(x => x.ParseSongId("local-song-55"))
+            .Returns((false, (string?)null, (string?)null));
+
+        var mockScrobbler = new Mock<IScrobbleService>();
+        mockScrobbler.Setup(x => x.ServiceName).Returns("Last.fm");
+        mockScrobbler.Setup(x => x.IsConfiguredForUser("benji")).Returns(true);
 
         HttpRequestMessage? capturedRequest = null;
         var controller = CreateController(
             queryParams: new Dictionary<string, string>
             {
-                { "id", "ext-qobuz-song-123" },
-                { "submission", "true" },
+                { "id", "local-song-55" },
+                { "u", "benji" },
+                { "c", "nori" },
                 { "f", "json" }
             },
             proxyResponse: new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("{}")
             },
-            captureRequest: req => capturedRequest = req);
+            captureRequest: req => capturedRequest = req,
+            scrobbleServices: new[] { mockScrobbler.Object });
 
         // Act
-        var result = await controller.Scrobble();
+        await controller.Scrobble();
+        await Task.Delay(100);
 
-        // Assert
-        Assert.IsType<FileContentResult>(result);
+        // Assert - relayed to Navidrome, no external scrobble
         Assert.NotNull(capturedRequest);
-        var requestUrl = capturedRequest!.RequestUri!.ToString();
-        Assert.Contains("/rest/scrobble", requestUrl);
-        Assert.Contains("id=9981", requestUrl);
-        Assert.DoesNotContain("ext-qobuz-song-123", requestUrl);
+        Assert.Contains("/rest/scrobble", capturedRequest!.RequestUri!.ToString());
+        mockScrobbler.Verify(x => x.ScrobbleAsync(
+            It.IsAny<string>(),
+            It.IsAny<ScrobbleTrack>(),
+            It.IsAny<DateTimeOffset>(),
+            It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
-    public async Task Scrobble_WithUnresolvableExternalId_ReturnsExternalScrobbleResponse()
+    public async Task Scrobble_ExternalSong_NavidromeNotTracking_FiresLastFm()
     {
-        // Arrange - external song that Navidrome doesn't know about
-        _mockLocalLibraryService
-            .Setup(x => x.ParseExternalId("ext-deezer-song-999"))
-            .Returns((true, "deezer", "song", "999"));
-        _mockLocalLibraryService
-            .Setup(x => x.ParseSongId("ext-deezer-song-999"))
-            .Returns((true, "deezer", "999"));
-        _mockLocalLibraryService
-            .Setup(x => x.GetLocalIdForExternalSongAsync("deezer", "999"))
-            .ReturnsAsync((string?)null);
-        _mockLocalLibraryService
-            .Setup(x => x.GetMappingForExternalSongAsync("deezer", "999"))
-            .ReturnsAsync((LocalSongMapping?)null);
-
-        HttpRequestMessage? capturedRequest = null;
-        var controller = CreateController(
-            queryParams: new Dictionary<string, string>
-            {
-                { "id", "ext-deezer-song-999" },
-                { "u", "testuser" },
-                { "submission", "true" },
-                { "f", "xml" }
-            },
-            proxyResponse: new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent(
-                    "<subsonic-response status=\"ok\"><scrobble/></subsonic-response>",
-                    System.Text.Encoding.UTF8, "application/xml")
-            },
-            captureRequest: req => capturedRequest = req);
-
-        // Act
-        var result = await controller.Scrobble();
-
-        // Assert - returns success without relaying (Navidrome doesn't know the track)
-        Assert.NotNull(result);
-    }
-
-    [Fact]
-    public async Task Scrobble_ExternalSong_FiresLastFmScrobble()
-    {
-        // Arrange - external song, Last.fm configured for the user
-        _mockLocalLibraryService
-            .Setup(x => x.ParseExternalId("ext-deezer-song-42"))
-            .Returns((true, "deezer", "song", "42"));
+        // External song - Navidrome not tracking, we should scrobble to Last.fm
         _mockLocalLibraryService
             .Setup(x => x.ParseSongId("ext-deezer-song-42"))
             .Returns((true, "deezer", "42"));
-        _mockLocalLibraryService
-            .Setup(x => x.GetLocalIdForExternalSongAsync("deezer", "42"))
-            .ReturnsAsync((string?)null);
-        _mockLocalLibraryService
-            .Setup(x => x.GetMappingForExternalSongAsync("deezer", "42"))
-            .ReturnsAsync((LocalSongMapping?)null);
 
         _mockMetadataService
             .Setup(x => x.GetSongAsync("deezer", "42"))
@@ -233,27 +177,27 @@ public class SubsonicControllerScrobbleTests
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
 
+        // getNowPlaying returns empty
         var controller = CreateController(
             queryParams: new Dictionary<string, string>
             {
                 { "id", "ext-deezer-song-42" },
                 { "u", "benji" },
-                { "submission", "true" },
+                { "c", "nori" },
                 { "f", "json" }
             },
             proxyResponse: new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("{}")
+                Content = new StringContent(
+                    "{\"subsonic-response\":{\"status\":\"ok\",\"nowPlaying\":{\"entry\":[]}}}")
             },
             scrobbleServices: new[] { mockScrobbler.Object });
 
         // Act
-        var result = await controller.Scrobble();
+        await controller.Scrobble();
+        await Task.Delay(300);
 
-        // Assert - scrobble was fired
-        // Give the fire-and-forget task a moment to complete
-        await Task.Delay(200);
-
+        // Assert - external scrobble fired
         mockScrobbler.Verify(x => x.ScrobbleAsync(
             "benji",
             It.Is<ScrobbleTrack>(t =>
@@ -264,21 +208,131 @@ public class SubsonicControllerScrobbleTests
     }
 
     [Fact]
-    public async Task Scrobble_ExternalSong_NoLastFmConfig_SkipsScrobble()
+    public async Task Scrobble_ExternalSong_NavidromeTracking_SkipsLastFm()
     {
-        // Arrange - external song, Last.fm NOT configured for user
-        _mockLocalLibraryService
-            .Setup(x => x.ParseExternalId("ext-deezer-song-42"))
-            .Returns((true, "deezer", "song", "42"));
+        // External song but Navidrome IS tracking it for the same user/client/track
         _mockLocalLibraryService
             .Setup(x => x.ParseSongId("ext-deezer-song-42"))
             .Returns((true, "deezer", "42"));
+
+        _mockMetadataService
+            .Setup(x => x.GetSongAsync("deezer", "42"))
+            .ReturnsAsync(new Song
+            {
+                Artist = "Daft Punk",
+                Title = "Around the World",
+                Album = "Homework",
+                Duration = 428
+            });
+
+        var mockScrobbler = new Mock<IScrobbleService>();
+        mockScrobbler.Setup(x => x.ServiceName).Returns("Last.fm");
+        mockScrobbler.Setup(x => x.IsConfiguredForUser("benji")).Returns(true);
+
+        // getNowPlaying shows Navidrome tracking this exact track for this user+client
+        var controller = CreateController(
+            queryParams: new Dictionary<string, string>
+            {
+                { "id", "ext-deezer-song-42" },
+                { "u", "benji" },
+                { "c", "nori" },
+                { "f", "json" }
+            },
+            proxyResponse: new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "{\"subsonic-response\":{\"status\":\"ok\",\"nowPlaying\":{\"entry\":[" +
+                    "{\"username\":\"benji\",\"playerName\":\"nori\",\"title\":\"Around the World\"," +
+                    "\"artist\":\"Daft Punk\",\"album\":\"Homework\",\"id\":\"local-999\"}" +
+                    "]}}}")
+            },
+            scrobbleServices: new[] { mockScrobbler.Object });
+
+        // Act
+        await controller.Scrobble();
+        await Task.Delay(100);
+
+        // Assert - Navidrome is tracking it, no external scrobble
+        mockScrobbler.Verify(x => x.ScrobbleAsync(
+            It.IsAny<string>(),
+            It.IsAny<ScrobbleTrack>(),
+            It.IsAny<DateTimeOffset>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Scrobble_ExternalSong_DifferentUserInNowPlaying_StillScrobbles()
+    {
+        // getNowPlaying shows a DIFFERENT user playing the same track
         _mockLocalLibraryService
-            .Setup(x => x.GetLocalIdForExternalSongAsync("deezer", "42"))
-            .ReturnsAsync((string?)null);
+            .Setup(x => x.ParseSongId("ext-deezer-song-42"))
+            .Returns((true, "deezer", "42"));
+
+        _mockMetadataService
+            .Setup(x => x.GetSongAsync("deezer", "42"))
+            .ReturnsAsync(new Song
+            {
+                Artist = "Daft Punk",
+                Title = "Around the World",
+                Album = "Homework",
+                Duration = 428
+            });
+
+        var mockScrobbler = new Mock<IScrobbleService>();
+        mockScrobbler.Setup(x => x.ServiceName).Returns("Last.fm");
+        mockScrobbler.Setup(x => x.IsConfiguredForUser("benji")).Returns(true);
+        mockScrobbler
+            .Setup(x => x.ScrobbleAsync(
+                It.IsAny<string>(), It.IsAny<ScrobbleTrack>(),
+                It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        // Different user "leon" playing the same track
+        var controller = CreateController(
+            queryParams: new Dictionary<string, string>
+            {
+                { "id", "ext-deezer-song-42" },
+                { "u", "benji" },
+                { "c", "nori" },
+                { "f", "json" }
+            },
+            proxyResponse: new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "{\"subsonic-response\":{\"status\":\"ok\",\"nowPlaying\":{\"entry\":[" +
+                    "{\"username\":\"leon\",\"playerName\":\"nori\",\"title\":\"Around the World\"," +
+                    "\"artist\":\"Daft Punk\"}" +
+                    "]}}}")
+            },
+            scrobbleServices: new[] { mockScrobbler.Object });
+
+        // Act
+        await controller.Scrobble();
+        await Task.Delay(300);
+
+        // Assert - different user, so we still scrobble for benji
+        mockScrobbler.Verify(x => x.ScrobbleAsync(
+            "benji",
+            It.IsAny<ScrobbleTrack>(),
+            It.IsAny<DateTimeOffset>(),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Scrobble_ExternalSong_NoLastFmConfig_SkipsScrobble()
+    {
+        // External song but no Last.fm configured for the user
         _mockLocalLibraryService
-            .Setup(x => x.GetMappingForExternalSongAsync("deezer", "42"))
-            .ReturnsAsync((LocalSongMapping?)null);
+            .Setup(x => x.ParseSongId("ext-deezer-song-42"))
+            .Returns((true, "deezer", "42"));
+
+        _mockMetadataService
+            .Setup(x => x.GetSongAsync("deezer", "42"))
+            .ReturnsAsync(new Song
+            {
+                Artist = "Daft Punk",
+                Title = "Around the World"
+            });
 
         var mockScrobbler = new Mock<IScrobbleService>();
         mockScrobbler.Setup(x => x.ServiceName).Returns("Last.fm");
@@ -289,59 +343,21 @@ public class SubsonicControllerScrobbleTests
             {
                 { "id", "ext-deezer-song-42" },
                 { "u", "someuser" },
+                { "c", "nori" },
                 { "f", "json" }
             },
             proxyResponse: new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("{}")
+                Content = new StringContent(
+                    "{\"subsonic-response\":{\"status\":\"ok\",\"nowPlaying\":{\"entry\":[]}}}")
             },
             scrobbleServices: new[] { mockScrobbler.Object });
 
         // Act
         await controller.Scrobble();
-        await Task.Delay(200);
+        await Task.Delay(100);
 
-        // Assert - no scrobble call made
-        mockScrobbler.Verify(x => x.ScrobbleAsync(
-            It.IsAny<string>(),
-            It.IsAny<ScrobbleTrack>(),
-            It.IsAny<DateTimeOffset>(),
-            It.IsAny<CancellationToken>()), Times.Never);
-    }
-
-    [Fact]
-    public async Task Scrobble_LocalSong_RelaysWithoutExternalScrobble()
-    {
-        // Arrange - local (non-external) song
-        _mockLocalLibraryService
-            .Setup(x => x.ParseExternalId("local-song-55"))
-            .Returns((false, (string?)null, (string?)null, (string?)null));
-
-        var mockScrobbler = new Mock<IScrobbleService>();
-        mockScrobbler.Setup(x => x.ServiceName).Returns("Last.fm");
-        mockScrobbler.Setup(x => x.IsConfiguredForUser("benji")).Returns(true);
-
-        HttpRequestMessage? capturedRequest = null;
-        var controller = CreateController(
-            queryParams: new Dictionary<string, string>
-            {
-                { "id", "local-song-55" },
-                { "u", "benji" },
-                { "f", "json" }
-            },
-            proxyResponse: new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent("{}")
-            },
-            captureRequest: req => capturedRequest = req,
-            scrobbleServices: new[] { mockScrobbler.Object });
-
-        // Act
-        await controller.Scrobble();
-        await Task.Delay(200);
-
-        // Assert - relayed to proxy, no external scrobble
-        Assert.NotNull(capturedRequest);
+        // Assert - no scrobble call
         mockScrobbler.Verify(x => x.ScrobbleAsync(
             It.IsAny<string>(),
             It.IsAny<ScrobbleTrack>(),

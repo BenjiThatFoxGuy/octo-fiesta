@@ -1589,13 +1589,12 @@ public partial class SubsonicController : ControllerBase
     }
 
     /// <summary>
-    /// Scrobbles a song. External song IDs are resolved to local Subsonic IDs when possible.
-    /// For external songs that Navidrome hasn't indexed, scrobbles to configured external
-    /// services (Last.fm, etc.) by looking up the track metadata from the provider.
-    /// If a MusicBrainz user token is configured for the requesting user (via MUSICBRAINZ_USER_TOKENS),
-    /// will only relay the scrobble to Navidrome if it already knows what's being played (checked via
-    /// GetMappingForExternalSongAsync). This prevents duplicate scrobbles when Navidrome is
-    /// scanning or has already indexed the track.
+    /// Scrobbles a song. For local songs (Navidrome IDs), the request is relayed to
+    /// Navidrome which handles scrobbling via its own Last.fm/ListenBrainz config.
+    /// For external songs (ext-* IDs), Navidrome doesn't have the track, so we check
+    /// Navidrome's getNowPlaying to see if it's somehow tracking this playback for the
+    /// same user/client/track. If Navidrome is already aware, it'll scrobble natively
+    /// and we skip. If not, we scrobble directly to configured services (Last.fm, etc.).
     /// </summary>
     [HttpGet, HttpPost]
     [Route("rest/scrobble")]
@@ -1606,51 +1605,128 @@ public partial class SubsonicController : ControllerBase
         var format = parameters.GetValueOrDefault("f", "xml");
         var username = parameters.GetValueOrDefault("u", "");
         var songId = parameters.GetValueOrDefault("id", "");
+        var clientName = parameters.GetValueOrDefault("c", "");
 
-        var scrobbleResolution = await ResolveExternalSongIdIfPossible(parameters, "scrobble");
+        var (isExternal, provider, externalId) = _localLibraryService.ParseSongId(songId);
 
-        // For external songs, try scrobbling to external services (Last.fm, etc.)
-        if (scrobbleResolution is { IsExternalSong: true })
+        if (!isExternal)
         {
-            var (isExternal, provider, externalId) = _localLibraryService.ParseSongId(songId);
-
-            if (isExternal && provider != null && externalId != null)
+            // Local song - relay to Navidrome, it handles its own scrobbling
+            try
             {
-                // Check if Navidrome already has a mapping - if so, let it handle scrobbling natively
-                var navidromeMapping = await _localLibraryService.GetMappingForExternalSongAsync(provider, externalId);
-                var navidromeKnowsIt = navidromeMapping != null &&
-                    !string.IsNullOrEmpty(navidromeMapping.LocalSubsonicId);
-
-                // Scrobble to external services when Navidrome doesn't know the track
-                if (!navidromeKnowsIt && !string.IsNullOrEmpty(username))
-                {
-                    _ = ScrobbleToExternalServicesAsync(username, provider, externalId);
-                }
-
-                // If Navidrome already knows it, the relay below will handle the scrobble natively
-                if (navidromeKnowsIt && scrobbleResolution.Resolved)
-                {
-                    // ID was already resolved to local - fall through to relay
-                }
-                else if (!navidromeKnowsIt)
-                {
-                    // Navidrome doesn't know this track. External scrobble was fired above.
-                    // Return success; relaying would fail or scrobble nothing useful.
-                    return _responseBuilder.CreateResponse(format, "scrobble",
-                        new { external_scrobble = true });
-                }
+                var result = await _proxyService.RelayAsync("rest/scrobble", parameters);
+                var contentType = result.ContentType ?? $"application/{format}";
+                return File(result.Body, contentType);
+            }
+            catch (HttpRequestException ex)
+            {
+                return _responseBuilder.CreateError(format, 0,
+                    $"Error connecting to Subsonic server: {ex.Message}");
             }
         }
 
+        // External track - Navidrome doesn't have this song (if it did, the client
+        // would be using a local ID). Before scrobbling ourselves, check if Navidrome
+        // is somehow already tracking this playback for the same user + client + track.
+        if (!string.IsNullOrEmpty(provider) && !string.IsNullOrEmpty(externalId)
+            && !string.IsNullOrEmpty(username))
+        {
+            var navidromeIsScrobbling = await IsNavidromeTrackingPlaybackAsync(
+                parameters, username, clientName, provider, externalId);
+
+            if (navidromeIsScrobbling)
+            {
+                _logger.LogDebug(
+                    "Navidrome already tracking playback of {Provider}:{ExternalId} for {User}, skipping external scrobble",
+                    provider, externalId, username);
+                return _responseBuilder.CreateResponse(format, "scrobble",
+                    new { navidrome_tracking = true });
+            }
+
+            // Navidrome has no idea about this playback - scrobble to external services
+            _ = ScrobbleToExternalServicesAsync(username, provider, externalId);
+        }
+
+        return _responseBuilder.CreateResponse(format, "scrobble",
+            new { external_scrobble = true });
+    }
+
+    /// <summary>
+    /// Checks Navidrome's getNowPlaying to see if it's already tracking the same
+    /// user + client + track combination. If so, Navidrome will handle scrobbling
+    /// natively and we should not duplicate it.
+    /// </summary>
+    private async Task<bool> IsNavidromeTrackingPlaybackAsync(
+        Dictionary<string, string> parameters,
+        string username, string clientName,
+        string provider, string externalId)
+    {
         try
         {
-            var result = await _proxyService.RelayAsync("rest/scrobble", parameters);
-            var contentType = result.ContentType ?? $"application/{format}";
-            return File(result.Body, contentType);
+            // Fetch metadata for the external track so we can match by title/artist
+            var song = await _metadataService.GetSongAsync(provider, externalId);
+            if (song == null || string.IsNullOrEmpty(song.Title))
+                return false;
+
+            var nowPlayingResult = await _proxyService.RelaySafeAsync("rest/getNowPlaying",
+                new Dictionary<string, string>(parameters) { ["f"] = "json" });
+
+            if (!nowPlayingResult.Success || nowPlayingResult.Body == null)
+                return false;
+
+            using var doc = JsonDocument.Parse(nowPlayingResult.Body);
+            if (!doc.RootElement.TryGetProperty("subsonic-response", out var response))
+                return false;
+            if (!response.TryGetProperty("nowPlaying", out var nowPlaying))
+                return false;
+            if (!nowPlaying.TryGetProperty("entry", out var entries) ||
+                entries.ValueKind != JsonValueKind.Array)
+                return false;
+
+            var songTitleKey = StringNormalizer.CreateComparisonKey(song.Title);
+            var songArtistKey = !string.IsNullOrEmpty(song.Artist)
+                ? StringNormalizer.CreateComparisonKey(song.Artist) : null;
+
+            foreach (var entry in entries.EnumerateArray())
+            {
+                var entryUser = entry.TryGetProperty("username", out var u) ? u.GetString() : null;
+                if (!string.Equals(entryUser, username, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                // Match client if we have one (playerName in Subsonic API)
+                if (!string.IsNullOrEmpty(clientName))
+                {
+                    var entryPlayer = entry.TryGetProperty("playerName", out var p) ? p.GetString() : null;
+                    if (entryPlayer != null &&
+                        !string.Equals(entryPlayer, clientName, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                }
+
+                // Match by title
+                var entryTitle = entry.TryGetProperty("title", out var t) ? t.GetString() : null;
+                if (entryTitle == null ||
+                    StringNormalizer.CreateComparisonKey(entryTitle) != songTitleKey)
+                    continue;
+
+                // Match by artist if available
+                if (songArtistKey != null)
+                {
+                    var entryArtist = entry.TryGetProperty("artist", out var a) ? a.GetString() : null;
+                    if (entryArtist != null &&
+                        StringNormalizer.CreateComparisonKey(entryArtist) != songArtistKey)
+                        continue;
+                }
+
+                // Same user, same (or unknown) client, same track - Navidrome is tracking it
+                return true;
+            }
+
+            return false;
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex)
         {
-            return _responseBuilder.CreateError(format, 0, $"Error connecting to Subsonic server: {ex.Message}");
+            _logger.LogDebug(ex, "Failed to check getNowPlaying, assuming Navidrome is not tracking");
+            return false;
         }
     }
 

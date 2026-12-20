@@ -16,6 +16,7 @@ using octo_fiesta.Services.Local;
 using octo_fiesta.Services.Lyrics;
 using octo_fiesta.Services.SquidWTF;
 using octo_fiesta.Services.Subsonic;
+using octo_fiesta.Services.Scrobbling;
 using UpstreamCoverArtService = octo_fiesta.Services.Common.ExternalCoverArtService;
 
 namespace octo_fiesta.Controllers;
@@ -38,6 +39,7 @@ public partial class SubsonicController : ControllerBase
     private readonly UpstreamCoverArtService _coverArt;
     private readonly ILogger<SubsonicController> _logger;
     private readonly IHostApplicationLifetime _hostApplicationLifetime;
+    private readonly IEnumerable<IScrobbleService> _scrobbleServices;
 
     public SubsonicController(
         IOptions<SubsonicSettings> subsonicSettings,
@@ -53,7 +55,8 @@ public partial class SubsonicController : ControllerBase
         PlaylistSyncService? playlistSyncService = null,
         ILyricsService? lyricsService = null,
         ExternalAlbumMergeCache? albumMergeCache = null,
-        UpstreamCoverArtService? coverArt = null)
+        UpstreamCoverArtService? coverArt = null,
+        IEnumerable<IScrobbleService>? scrobbleServices = null)
     {
         _albumMergeCache = albumMergeCache;
         _subsonicSettings = subsonicSettings.Value;
@@ -71,6 +74,7 @@ public partial class SubsonicController : ControllerBase
         _coverArt = coverArt ?? new UpstreamCoverArtService(metadataService,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<UpstreamCoverArtService>.Instance,
             settings: subsonicSettings);
+        _scrobbleServices = scrobbleServices ?? Enumerable.Empty<IScrobbleService>();
 
         if (string.IsNullOrWhiteSpace(_subsonicSettings.Url))
         {
@@ -1586,8 +1590,10 @@ public partial class SubsonicController : ControllerBase
 
     /// <summary>
     /// Scrobbles a song. External song IDs are resolved to local Subsonic IDs when possible.
+    /// For external songs that Navidrome hasn't indexed, scrobbles to configured external
+    /// services (Last.fm, etc.) by looking up the track metadata from the provider.
     /// If a MusicBrainz user token is configured for the requesting user (via MUSICBRAINZ_USER_TOKENS),
-    /// will only scrobble if Navidrome doesn't already know what's being played (checked via
+    /// will only relay the scrobble to Navidrome if it already knows what's being played (checked via
     /// GetMappingForExternalSongAsync). This prevents duplicate scrobbles when Navidrome is
     /// scanning or has already indexed the track.
     /// </summary>
@@ -1598,32 +1604,41 @@ public partial class SubsonicController : ControllerBase
     {
         var parameters = await ExtractAllParameters();
         var format = parameters.GetValueOrDefault("f", "xml");
-
-        // Look up the MusicBrainz token for the requesting Subsonic user
         var username = parameters.GetValueOrDefault("u", "");
-        var musicBrainzToken = !string.IsNullOrEmpty(username)
-            ? _subsonicSettings.GetMusicBrainzUserToken(username)
-            : null;
+        var songId = parameters.GetValueOrDefault("id", "");
+
         var scrobbleResolution = await ResolveExternalSongIdIfPossible(parameters, "scrobble");
 
-        // If this is an external song and MusicBrainz token is set, check Navidrome awareness first
-        if (musicBrainzToken != null && scrobbleResolution is { IsExternalSong: true })
+        // For external songs, try scrobbling to external services (Last.fm, etc.)
+        if (scrobbleResolution is { IsExternalSong: true })
         {
-            // Try to resolve the external song ID to see if Navidrome already knows it
-            var (isExternal, provider, externalId) = _localLibraryService.ParseSongId(
-                parameters.GetValueOrDefault("id", ""));
+            var (isExternal, provider, externalId) = _localLibraryService.ParseSongId(songId);
 
             if (isExternal && provider != null && externalId != null)
             {
-                // Check if Navidrome already has a mapping for this track
+                // Check if Navidrome already has a mapping - if so, let it handle scrobbling natively
                 var navidromeMapping = await _localLibraryService.GetMappingForExternalSongAsync(provider, externalId);
-                if (navidromeMapping != null && !string.IsNullOrEmpty(navidromeMapping.LocalSubsonicId))
+                var navidromeKnowsIt = navidromeMapping != null &&
+                    !string.IsNullOrEmpty(navidromeMapping.LocalSubsonicId);
+
+                // Scrobble to external services when Navidrome doesn't know the track
+                if (!navidromeKnowsIt && !string.IsNullOrEmpty(username))
                 {
-                    // Navidrome already knows this track - skip MusicBrainz scrobble
-                    // but still honor the request by returning success
-                    return _responseBuilder.CreateResponse(format, "scrobble", new { navidrome_known = true });
+                    _ = ScrobbleToExternalServicesAsync(username, provider, externalId);
                 }
-                // Navidrome doesn't know it - proceed with MusicBrainz scrobble
+
+                // If Navidrome already knows it, the relay below will handle the scrobble natively
+                if (navidromeKnowsIt && scrobbleResolution.Resolved)
+                {
+                    // ID was already resolved to local - fall through to relay
+                }
+                else if (!navidromeKnowsIt)
+                {
+                    // Navidrome doesn't know this track. External scrobble was fired above.
+                    // Return success; relaying would fail or scrobble nothing useful.
+                    return _responseBuilder.CreateResponse(format, "scrobble",
+                        new { external_scrobble = true });
+                }
             }
         }
 
@@ -1636,6 +1651,51 @@ public partial class SubsonicController : ControllerBase
         catch (HttpRequestException ex)
         {
             return _responseBuilder.CreateError(format, 0, $"Error connecting to Subsonic server: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Fire-and-forget scrobble to all configured external services for an external track.
+    /// Fetches metadata from the provider, then scrobbles to each service that has
+    /// credentials for the given user.
+    /// </summary>
+    private async Task ScrobbleToExternalServicesAsync(string username, string provider, string externalId)
+    {
+        var configuredServices = _scrobbleServices
+            .Where(s => s.IsConfiguredForUser(username))
+            .ToList();
+
+        if (configuredServices.Count == 0) return;
+
+        try
+        {
+            var song = await _metadataService.GetSongAsync(provider, externalId);
+            if (song == null || string.IsNullOrEmpty(song.Artist) || string.IsNullOrEmpty(song.Title))
+            {
+                _logger.LogWarning(
+                    "Could not resolve metadata for {Provider}:{ExternalId} - skipping external scrobble",
+                    provider, externalId);
+                return;
+            }
+
+            var track = new ScrobbleTrack(
+                Artist: song.Artist,
+                Track: song.Title,
+                Album: string.IsNullOrEmpty(song.Album) ? null : song.Album,
+                DurationSeconds: song.Duration);
+
+            var timestamp = DateTimeOffset.UtcNow;
+
+            var tasks = configuredServices.Select(service =>
+                service.ScrobbleAsync(username, track, timestamp));
+
+            await Task.WhenAll(tasks);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex,
+                "Failed to scrobble {Provider}:{ExternalId} to external services for user {User}",
+                provider, externalId, username);
         }
     }
 

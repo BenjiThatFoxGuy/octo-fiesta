@@ -13,6 +13,7 @@ using octo_fiesta.Services.Subsonic;
 using octo_fiesta.Services.Common;
 using UpstreamCoverArtService = octo_fiesta.Services.Common.ExternalCoverArtService;
 using octo_fiesta.Middleware;
+using octo_fiesta.Services.Scrobbling;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -93,6 +94,15 @@ builder.Services.AddHttpClient(LrclibLyricsService.HttpClientName, client =>
 {
     client.Timeout = TimeSpan.FromSeconds(lyricsSettings.TimeoutSeconds);
     // LRCLIB etiquette: identify the app with a contact/repo URL.
+    client.DefaultRequestHeaders.UserAgent.ParseAdd(
+        "octo-fiesta (https://github.com/V1ck3s/octo-fiesta)");
+});
+
+// Last.fm scrobbling. Always registered; no-ops at runtime when LASTFM_* env vars are absent.
+builder.Services.AddSingleton<IScrobbleService, LastFmScrobbleService>();
+builder.Services.AddHttpClient("LastFm", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(10);
     client.DefaultRequestHeaders.UserAgent.ParseAdd(
         "octo-fiesta (https://github.com/V1ck3s/octo-fiesta)");
 });

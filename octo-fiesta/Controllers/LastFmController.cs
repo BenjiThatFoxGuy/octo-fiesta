@@ -198,43 +198,43 @@ public class LastFmController : ControllerBase
     }
 
     private static string HtmlPage(string title, string body) =>
-        $"""
+        $$"""
         <!DOCTYPE html>
         <html>
         <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>{title} - Octo</title>
+            <title>{{title}} - Octo</title>
             <style>
-                body {{
+                body {
                     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
                     max-width: 480px;
                     margin: 80px auto;
                     padding: 0 20px;
                     background: #1a1a2e;
                     color: #e0e0e0;
-                }}
-                h1 {{
+                }
+                h1 {
                     color: #d35400;
                     font-size: 1.5em;
-                }}
-                a {{
+                }
+                a {
                     color: #3498db;
-                }}
-                code {{
+                }
+                code {
                     background: #2d2d44;
                     padding: 2px 6px;
                     border-radius: 3px;
                     font-size: 0.9em;
-                }}
-                p {{
+                }
+                p {
                     line-height: 1.6;
-                }}
+                }
             </style>
         </head>
         <body>
-            <h1>{title}</h1>
-            {body}
+            <h1>{{title}}</h1>
+            {{body}}
         </body>
         </html>
         """;
